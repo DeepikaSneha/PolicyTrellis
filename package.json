@@ -1,0 +1,28 @@
+{
+  "name": "policytrellis",
+  "version": "1.0.0",
+  "description": "Streaming customer support assessment",
+  "scripts": {
+    "test": "node --test",
+    "build": "vite build --outDir dist/client && node scripts/build-worker.mjs",
+    "start": "node --env-file-if-exists=.env server/node.mjs",
+    "seed": "node --env-file-if-exists=.env scripts/seed-qdrant.mjs",
+    "dev": "npm run build && node --env-file-if-exists=.env server/node.mjs",
+    "seed:pgvector": "node --env-file-if-exists=.env scripts/seed-pgvector.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "@simplewebauthn/browser": "^14.0.0",
+    "@simplewebauthn/server": "^14.1.0",
+    "lucide-react": "^1.84.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "vite": "^8.4.0"
+  },
+  "engines": {
+    "node": ">=22.16"
+  }
+}
