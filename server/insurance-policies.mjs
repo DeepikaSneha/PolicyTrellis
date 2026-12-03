@@ -15,7 +15,7 @@ export const policies = [
   { id:'BAS-ACCESS', title:'Basic · Account access', tier:'Basic', topic:'access', terms:'signin sign login password passkey account profile reset troubleshoot access credentials', text:'Sign in with your account email and password. A passkey already added in Profile settings can be used from the sign-in page. For account access issues, use a standard support case. Never share passwords or verification codes.' },
   { id:'ENH-CASE', title:'Enhanced · Priority case', tier:'Enhanced', topic:'ticket', terms:'ticket case open create escalation priority support incident', text:'Verified Enhanced members with an active policy can open a simulated priority support case. Describe the issue without personal, medical or payment details. This case is separate from filing an insurance claim.' },
   { id:'BAS-CASE', title:'Basic · Standard case', tier:'Basic', topic:'ticket', terms:'ticket case open create escalation standard support incident', text:'Verified Basic members with an active policy can open a simulated standard support case. Describe the issue without personal, medical or payment details. This case is separate from filing an insurance claim.' },
-  { id:'ES-BILLING', title:'Billing · Installments and receipts', tier:'All', topic:'billing', terms:'invoice invoices billing payment payments premium receipt receipts charge balance installment installments pay refund credit money download', text:'Open Your account and then Billing. Billing shows the next premium installment and payment history with receipt references. See Claims for claim status. For questions about a refund or credit, contact PolicyTrellis. The portal records installments without charging a payment method.' },
+  { id:'ES-BILLING', title:'Billing · Installments and receipts', tier:'All', topic:'billing', terms:'invoice invoices billing payment payments premium receipt receipts charge balance installment installments pay refund credit money download', href:'/#billing', label:'Open Billing & payments', text:'To download an official invoice, sign in to the issuing insurer’s secure billing portal and open its invoices or statements. In PolicyTrellis, open Your account → Billing & payments for upcoming installments and payment history with receipt references. PolicyTrellis records planning installments without charging a payment method.' },
   { id:'ES-CONTRACT', title:'Policies · Status and terms', tier:'All', topic:'contract', terms:'contract subscription renewal renew expired expiry expires cancellation cancel agreement effective policy term active', text:'Open Your account and then Policies to review the plan, start date, billing schedule, and coverage summary. Contact your insurer to change or renew issued coverage. PolicyTrellis helps organize your records.' },
   { id:'ES-CLAIMS', title:'Claims · File and track', tier:'All', topic:'claims', terms:'claim claims status track tracking file report submit damage claim reference progress received review pending ongoing', text:'Open Claims in your member center and choose the policy tied to the incident. Record the incident date, category, and description and keep your claim reference. Enter the CLM reference and choose Track claim in the Claims center. A Submitted or In review status does not confirm coverage or a payout.' },
   { id:'ES-HEALTH', title:'Health · Medical, dental and vision', tier:'All', topic:'health', terms:'health medical healthcare doctor clinic prescription dental vision in-network copay coinsurance preexisting marketplace eligibility hospital treatment glasses', text:'Health insurance helps share the cost of covered medical care, such as doctor visits, hospital care, and prescriptions, depending on the plan. Dental, vision, and supplemental coverage may be separate. A premium is the amount you pay for the plan. A deductible, copay, or coinsurance may apply when you receive care. Check the exact plan and provider network, prescription formulary, and expected cost sharing. Use the health guide for document preparation and the in-network cost calculator. This guide cannot confirm your eligibility or coverage for a particular visit.' },
@@ -104,7 +104,7 @@ export function publicGuideFor(message, previous = '') {
     return {policy:{id:'ES-CLAIM-REFERENCE',title:'Claim reference numbers',text:referenceExplanation}};
   }
   const accessProblem = /\b(forgot|forget|cant|cannot|unable|lost|reset|recover|trouble)\b/.test(text) && /\b(email|password+|login|log in|sign in|passkey|account)\b/.test(text);
-  if (accessProblem || /^(?:account recovery|sign in (?:guidance|help)|login help)$/.test(subject)) {
+  if (accessProblem || /^(?:account recovery|(?:account )?(?:sign in|log in|login) (?:guidance|help))$/.test(subject)) {
     return {policy:{id:'ES-RECOVERY',title:'Sign-in help',href:'/#guidance/recovery',label:'Open sign-in help',text:signInHelp}};
   }
   if (/\b(?:change|update|edit|replace)\b.*\b(?:e ?mail|username)\b/.test(text) && /\b(?:sign in|log in|login|account)\b/.test(text)) {
@@ -115,11 +115,12 @@ export function publicGuideFor(message, previous = '') {
     return {policy:{id:'ES-POLICY-NUMBER',title:'Finding a policy number',href:'/#policies',label:'Open policies',
       text:'Sign in and open Policies. The ID is listed below each saved plan or estimate. Find your official policy number on your insurer’s declarations page or in its secure account.'}};
   }
-  if ((/\b(?:pay|make a payment)\b.*\b(?:bill|here|on eversure)\b/.test(text) && !/\b(?:monthly|annually|escrow|autopay|automatic|up front)\b/.test(text))
-    || /\bmy invoice\b/.test(text)) {
-    return {policy:{id:'ES-BILLING',title:'Billing and receipts',href:'/#billing',label:'Open Billing & payments',
-      text:'Sign in and open Billing & payments to see upcoming installments and recorded payments with receipt references. PolicyTrellis can record an installment for planning. Pay an actual bill or download an official invoice through your insurer’s secure billing portal.'}};
+  if (/\b(?:pay|make a payment)\b.*\b(?:bill|here|on eversure)\b/.test(text)
+    && !/\b(?:monthly|annually|escrow|autopay|automatic|up front)\b/.test(text)) {
+    return {policy:{...policies.find(item => item.id === 'ES-BILLING'),
+      text:'Open Billing & payments to record an installment for planning or review your payment history. Pay an actual bill through your issuing insurer’s secure billing portal.'}};
   }
+  if (/\bmy invoice\b/.test(text)) return {policy:policies.find(item => item.id === 'ES-BILLING')};
   if (/\b(?:hiring|career[s]?|vacanc(?:y|ies)|job(?:s| openings?)?|opening for job|open positions)\b/.test(text)) {
     return {policy:{id:'ES-CAREERS',title:'Careers',href:'/#careers',label:'Open careers',text:company.careers}};
   }
@@ -162,6 +163,10 @@ export function publicGuideFor(message, previous = '') {
     && !/\b(?:claims?|missing|proof of identity|proof of ownership|ownership documents?|identification|only)\b/.test(text);
   if (homeDocs) return {policy:{id:'ES-HOME-APPLICATION',title:'Homeowners application checklist',href:'/#guide/home/documents',label:'Open homeowners checklist',
     text:homeApplication + ' ' + verificationEstimate}};
+  const documentFollowup = /^(?:and )?(?:what|which) (?:documents?|paperwork)(?: do i need| should i prepare| are required)?$/.test(text);
+  const previousCategory = documentFollowup && mentionedCategory(normalized(previous));
+  const applicationTopic = previousCategory && !/\b(?:claims?|policy documents?|id cards?)\b/.test(normalized(previous))
+    ? previousCategory : undefined;
   const faq = matchInsuranceFaq(text, message);
   if (faq?.id === 'ES-FAQ-POLICY-DOC' && /\b(?:insurance id cards?|insurance cards?|id cards?|proof of auto insurance)\b/.test(text)
     && !/\bpolicy (?:documents?|summary)\b/.test(text)) {
@@ -174,7 +179,7 @@ export function publicGuideFor(message, previous = '') {
       link: {href:'/#billing', label:'Open billing and payments'},
     };
   }
-  if (faq) return {policy:faq, outcome:faq.id === 'ES-FAQ-FLOOD' ? 'Contact support' : undefined};
+  if (faq && !(applicationTopic && faq.id === 'ES-FAQ-POLICY-DOC')) return {policy:faq, outcome:faq.id === 'ES-FAQ-FLOOD' ? 'Contact support' : undefined};
   const contact = /\b(?:e ?mail|phone|telephone|contact|customer service (?:number|details)|location|address|headquarters|based in|call (?:you|eversure))\b/.test(text)
     || /\bwhere (?:are you|is eversure|is (?:this|the) (?:insurance )?company)\b/.test(text);
   if (contact && !/\b(?:my|change|update|verify)\s+(?:(?:sign in|account)\s+)?(?:e ?mail|phone|address)\b/.test(text)) {
@@ -187,7 +192,7 @@ export function publicGuideFor(message, previous = '') {
   const tierFollowup = /^(?:(?:and|what about|how about) )?(?:basic|premium|enhanced|advanced)(?: (?:plan|tier|option))?$/.test(text);
   const contextual = tierFollowup || /\b(?:this|that|it|the plan)\b/.test(text) || /^(?:what|which) documents|^how (?:much|do i)/.test(text);
   const topic = guideTopics.find(item => wholeCategory(item,subject)) ?? mentionedCategory(text)
-    ?? (contextual ? mentionedCategory(normalized(previous)) : undefined);
+    ?? applicationTopic ?? (contextual ? mentionedCategory(normalized(previous)) : undefined);
   const intent = /\b(documents?|paperwork|checklist)\b/.test(text) ? 'documents'
     : /\b(join|enroll(?:ment)?|eligib(?:le|ility)|qualif(?:y|ications)|sign up|requirements)\b/.test(text) ? 'eligibility'
     : /\b(how much|cost|premium|price|pricing|pay+)\b/.test(text) ? 'price'

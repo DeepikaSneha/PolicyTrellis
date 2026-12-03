@@ -18,8 +18,8 @@ async function compose(question, policy, scenario, env, signal) {
     await pause(850);
     throw new Error('Provider timeout (simulated)');
   }
-  if (!env.OPENAI_API_KEY) return { prefix: '', provider: 'Policy template' };
-  const sentences = policy.text.match(/[^.!?]+[.!?]?/g).map((sentence) => sentence.trim());
+  if (!env.OPENAI_API_KEY?.trim()) return { provider: 'Policy template', modelStatus: 'unconfigured' };
+  const sentences = policy.text.trim().split(/(?<=[.!?])\s+/);
   const request = {
     model: env.OPENAI_MODEL || 'gpt-4o-mini',
     messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify({ question, policyId: policy.id, approvedSentences: sentences }) }],
@@ -29,10 +29,17 @@ async function compose(question, policy, scenario, env, signal) {
   };
   const response = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST', signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
-    headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY, 'content-type': 'application/json' },
+    headers: { authorization: 'Bearer ' + env.OPENAI_API_KEY.trim(), 'content-type': 'application/json' },
     body: JSON.stringify(request),
   });
-  if (response.status === 429) throw new Error('Provider rate limit');
+  if (response.status === 429) {
+    const { error } = await response.json().catch(() => ({})) ?? {};
+    const quota = [error?.code, error?.type].some(value =>
+      ['insufficient_quota', 'billing_hard_limit_reached', 'credit_balance_exhausted'].includes(value));
+    throw new Error(quota ? 'OpenAI API quota exhausted' : 'OpenAI API rate limit', {
+      cause: quota ? 'quota' : 'rate-limited',
+    });
+  }
   if (!response.ok || !response.body) throw new Error('Provider unavailable');
   // Consume actual provider SSE deltas. The model emits a JSON sentence-selection
   // plan; we validate the complete plan before exposing any policy text to users.
@@ -45,10 +52,10 @@ async function compose(question, policy, scenario, env, signal) {
     signal.throwIfAborted();
     const { value, done } = await reader.read();
     buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
-    const frames = buffer.split('\n\n');
-    buffer = frames.pop() ?? '';
+    const frames = buffer.split(/\r?\n\r?\n/);
+    buffer = done ? '' : frames.pop() ?? '';
     for (const frame of frames) {
-      const line = frame.split('\n').find((part) => part.startsWith('data:'));
+      const line = frame.split(/\r?\n/).find((part) => part.startsWith('data:'));
       if (!line) continue;
       const payload = line.slice(5).trim();
       if (payload === '[DONE]') continue;
@@ -61,9 +68,12 @@ async function compose(question, policy, scenario, env, signal) {
     if (done) break;
   }
   const rates = { 'gpt-4o-mini': [0.15, 0.60] }[request.model];
+  const metered = [usage?.prompt_tokens, usage?.completion_tokens]
+    .every(value => Number.isSafeInteger(value) && value >= 0);
   const metrics = {
-    usage: usage && { input: usage.prompt_tokens, output: usage.completion_tokens },
-    cost: usage && rates ? (usage.prompt_tokens * rates[0] + usage.completion_tokens * rates[1]) / 1e6 : null,
+    modelStatus: 'called',
+    usage: metered ? { input: usage.prompt_tokens, output: usage.completion_tokens } : null,
+    cost: metered && rates ? (usage.prompt_tokens * rates[0] + usage.completion_tokens * rates[1]) / 1e6 : null,
   };
   let selection;
   try { selection = JSON.parse(selectionText); } catch {}
@@ -156,6 +166,8 @@ export async function handleChat(request, env = {}) {
       let answer;
       let guardrail;
       let link;
+      let needsHandoff = false;
+      let composeAnswer = false;
       try {
         if (greeting) {
           outcome = 'Welcome';
@@ -178,6 +190,7 @@ export async function handleChat(request, env = {}) {
           engine = 'Public guide lookup';
           generation = { provider: 'Approved guide' };
           answer = source.text;
+          composeAnswer = outcome === 'Grounded' && Boolean(env.OPENAI_API_KEY?.trim());
         } else {
           const fixture = accounts[account];
           const verified = await step('identity', 'Verify identity', () => ({
@@ -203,6 +216,7 @@ export async function handleChat(request, env = {}) {
               outcome = 'Contact support';
               answer = 'An insurer or licensed specialist must review that request. Please keep personal, medical, and payment details out of this chat.';
             } else if (!source) {
+              needsHandoff = true;
               outcome = 'More detail needed';
               guardrail = 'Below grounding threshold or outside insurance support';
               const help = relatedSiteHelp(message);
@@ -213,7 +227,8 @@ export async function handleChat(request, env = {}) {
               answer = 'This contract is expired, so a human support specialist must review the request. No account action was taken.';
             } else if (!create && /\b(refund|credit)\b/i.test(message) && source.topic === 'billing') {
               outcome = 'Contact support';
-              answer = source.text;
+              answer = 'For a refund or credit on an issued policy, contact the insurer that billed you. For questions about a planning record, contact PolicyTrellis.';
+              link = {href:'/#contact',label:'Contact PolicyTrellis'};
             } else if (create && preview) {
               outcome = 'Preview';
               answer = 'This edited message was sent as a preview. Send a new message to open a simulated support case.';
@@ -225,18 +240,8 @@ export async function handleChat(request, env = {}) {
               outcome = 'Case simulated';
               answer = 'Simulated ' + (tier === 'Enhanced' ? 'priority' : 'standard') + ' support case ' + id + ' was recorded.';
             } else {
-              try {
-                generation = await step('compose', 'Compose grounded reply', async () => {
-                  const result = await compose(message, source, scenario, env, signal);
-                  return { value: result, detail: result.provider };
-                });
-              } catch (error) {
-                signal.throwIfAborted();
-                generation = { provider: 'Policy fallback', fallback: error.name === 'TimeoutError' ? 'Provider timeout' : error.message };
-                outcome = 'Policy fallback';
-              }
-              if (generation.fallback) outcome = 'Policy fallback';
-              answer = generation.answer ?? source.text;
+              composeAnswer = true;
+              answer = source.text;
             }
           }
         }
@@ -246,19 +251,48 @@ export async function handleChat(request, env = {}) {
           answer = 'The request didn’t finish. Please try again or contact PolicyTrellis for help.';
         }
       }
-      if (outcome === 'Contact support' && create && !preview && !signal.aborted) {
+      if (composeAnswer && !signal.aborted) {
         try {
-          await step('handoff', 'Record support handoff', async () => {
-            const id = await recordCase(session, account, message, 'handoff', env.DB);
-            return { value: id, detail: 'Support handoff recorded' };
+          generation = await step('compose', 'Compose grounded reply', async () => {
+            const result = await compose(message, source, scenario, env, signal);
+            return { value: result, detail: result.provider };
           });
+        } catch (error) {
+          if (!signal.aborted) {
+            generation = {
+              provider: 'Policy fallback',
+              modelStatus: scenario === 'normal' ? error.cause ?? 'failed' : 'simulated',
+              fallback: error.name === 'TimeoutError' ? 'Provider timeout' : error.message,
+            };
+          }
+        }
+        if (generation.fallback) outcome = 'Policy fallback';
+        answer = generation.answer ?? answer;
+      }
+      if ((needsHandoff || (outcome === 'Contact support' && create)) && !preview && !signal.aborted) {
+        try {
+          const reference = await step('handoff', 'Record support handoff', async () => {
+            if (!env.DB) throw new Error('Support case storage is offline');
+            const id = await recordCase(session, account, message, 'handoff', env.DB);
+            return { value: id, detail: 'Simulated handoff ' + id };
+          });
+          if (needsHandoff) {
+            outcome = 'Contact support';
+            answer += ' A simulated support handoff was recorded as ' + reference + '.';
+            link = {href:'/#contact',label:'Contact PolicyTrellis'};
+          }
         } catch {
+          outcome = 'Contact support';
           answer += ' Please contact PolicyTrellis to follow up.';
+          link = {href:'/#contact',label:'Contact PolicyTrellis'};
         }
       }
-      if (outcome === 'Contact support' && !source?.href) link = {href:'/#contact',label:'Contact PolicyTrellis'};
+      if (outcome === 'Contact support' && !source?.href && !link) link = {href:'/#contact',label:'Contact PolicyTrellis'};
+      const providerPrompt = composeAnswer && env.OPENAI_API_KEY?.trim() && scenario === 'normal';
+      const prompt = providerPrompt ? system : guide?.policy ? 'Return the approved website guidance.'
+        : 'Policy template: respond using the exact retrieved policy text.';
       try {
-        send('evidence', { outcome, link, source: source && { id: source.id, title: source.title, text: source.text, href: source.href, label: source.label }, score, coverage, engine, provider: generation.provider, prompt: source && !create ? (guide?.policy ? 'Return the approved website guidance.' : env.OPENAI_API_KEY ? system : 'Policy template: respond using the exact retrieved policy text.') : null, fallback: generation.fallback, guardrail });
+        send('evidence', { outcome, link, source: source && { id: source.id, title: source.title, text: source.text, href: source.href, label: source.label }, score, coverage, engine, provider: generation.provider, prompt: source && !create ? prompt : null, fallback: generation.fallback, guardrail });
         let first;
         for (const fragment of (answer ?? '').match(/\S+\s*/g) ?? []) {
           if (first === undefined) first = Math.round(performance.now() - start);
@@ -268,7 +302,7 @@ export async function handleChat(request, env = {}) {
         send('metrics', {
           first, total: Math.round(performance.now() - start),
           input: generation.usage?.input ?? null, output: generation.usage?.output ?? null,
-          cost: generation.cost ?? (generation.usage ? null : 0),
+          cost: generation.cost ?? null, modelStatus: generation.modelStatus ?? 'skipped',
         });
         controller.close();
       } catch {

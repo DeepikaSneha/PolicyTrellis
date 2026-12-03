@@ -6,3 +6,5 @@ dist/
 .DS_Store
 
 .eversure.sqlite*
+.qa-venv/
+__pycache__/

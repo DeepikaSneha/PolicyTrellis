@@ -262,8 +262,21 @@ function App({ account }) {
   };
   const steps = [...flow.map(([id, name]) => trace?.steps[id] || { id, name }), ...Object.values(trace?.steps ?? {}).filter((step) => !flow.some(([id]) => id === step.id))];
   const currentStep = Object.values(trace?.steps ?? {}).find((step) => step.status === 'running');
-  const cost = trace?.metrics?.cost;
-  const costLabel = !trace?.metrics ? '—' : trace.metrics.input == null ? (trace.evidence?.fallback ? 'Usage unavailable' : 'No model call') : cost == null ? 'Rate unavailable' : '$' + cost.toFixed(5);
+  const metrics = trace?.metrics;
+  const modelLabel = {
+    called: 'Usage unavailable',
+    failed: 'Provider request failed',
+    quota: 'OpenAI quota exhausted',
+    'rate-limited': 'OpenAI rate limit',
+    simulated: 'Simulated provider failure',
+    unconfigured: 'Model key required',
+    skipped: 'Policy or workflow only',
+  }[metrics?.modelStatus] ?? 'Usage unavailable';
+  const tokenLabel = !metrics ? '—' : metrics.input == null ? modelLabel : metrics.input + ' / ' + metrics.output;
+  const costLabel = !metrics ? '—'
+    : metrics.cost != null ? '$' + metrics.cost.toFixed(5)
+    : metrics.input != null ? 'Rate unavailable'
+    : ['called', 'failed', 'quota', 'rate-limited'].includes(metrics.modelStatus) ? 'Usage unavailable' : 'No generation charge';
   const score = trace?.evidence?.score;
   const status = trace?.summary || 'Waiting for a request';
   const toggleTrace = () => { setOpened(!opened); setNavOpen(false); };
@@ -398,7 +411,7 @@ function App({ account }) {
               <dl className="metrics">
                 <div><dt>First response</dt><dd>{trace?.metrics?.first == null ? '—' : trace.metrics.first + ' ms'}</dd></div>
                 <div><dt>Total latency</dt><dd>{trace?.metrics?.total == null ? '—' : trace.metrics.total + ' ms'}</dd></div>
-                <div><dt>Tokens in / out</dt><dd>{trace?.metrics ? (trace.metrics.input == null ? 'No model call' : trace.metrics.input + ' / ' + trace.metrics.output) : '—'}</dd></div>
+                <div><dt>Tokens in / out</dt><dd>{tokenLabel}</dd></div>
                 <div><dt>Estimated cost</dt><dd>{costLabel}</dd></div>
               </dl>
             </section>

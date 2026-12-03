@@ -68,7 +68,7 @@ test('verified case workflow runs three account tools, retrieves policy and reco
   assert.ok(first.metrics.total > first.metrics.first);
 });
 
-test('gated support cases record handoffs while ordinary failures give next steps', async () => {
+test('gated support cases and ungrounded queries record simulated handoffs', async () => {
   const results = await Promise.all([
     chat('Open a support case.', { account: 'pro-expired' }),
     chat('Open a support case.', { account: 'unverified' }),
@@ -76,10 +76,13 @@ test('gated support cases record handoffs while ordinary failures give next step
     chat('Where are my billing invoices?', { scenario: 'tool' }),
   ]);
   for (const [index, result] of results.entries()) {
-    assert.equal(result.evidence.outcome, index === 2 ? 'More detail needed' : 'Contact support');
+    assert.equal(result.evidence.outcome, 'Contact support');
     assert.equal(result.steps.some((step) => step.id === 'action'), false);
-    assert.equal(result.steps.some((step) => step.id === 'handoff' && step.status === 'done'), index < 2);
-    if (index === 2) assert.equal(result.evidence.link.href, '/#guidance/service');
+    assert.equal(result.steps.some((step) => step.id === 'handoff' && step.status === 'done'), index < 3);
+    if (index === 2) {
+      assert.equal(result.evidence.link.href, '/#contact');
+      assert.match(result.answer, /simulated support handoff was recorded as ES-[A-F0-9]{16}/);
+    }
     assert.doesNotMatch(result.answer, /human review/i);
   }
 });
@@ -116,7 +119,8 @@ test('Qdrant retrieval and model-backed replies expose provider, latency, tokens
   assert.match(result.evidence.prompt, /approved policy sentence numbers/);
   assert.equal(result.metrics.input, 200);
   assert.equal(result.metrics.output, 20);
-  assert.ok(result.metrics.cost > 0);
+  assert.equal(result.metrics.modelStatus, 'called');
+  assert.equal(result.metrics.cost, (200 * 0.15 + 20 * 0.60) / 1e6);
   assert.ok(result.metrics.total >= result.metrics.first);
 });
 
@@ -131,8 +135,67 @@ test('provider errors keep grounded answers; the same context works for follow-u
     assert.equal(result.evidence.source.id, 'ES-BILLING');
     assert.match(result.answer, /Billing/);
     assert.equal(result.metrics.input, null);
+    assert.equal(result.metrics.modelStatus, 'simulated');
   }
   assert.equal(results[2].evidence.source.id, 'ENH-ACCESS');
+});
+
+test('grounded invoices link to billing and report missing model configuration without fake usage', async () => {
+  const result = await chat('Where can I download my billing invoices?');
+  assert.equal(result.evidence.source.href, '/#billing');
+  assert.match(result.answer, /official invoice.*issuing insurer’s secure billing portal/);
+  assert.equal(result.metrics.modelStatus, 'unconfigured');
+  assert.equal(result.metrics.input, null);
+  assert.equal(result.metrics.output, null);
+  assert.equal(result.metrics.cost, null);
+});
+
+test('approved deductible guidance can call the configured model and report actual usage', async t => {
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(new URL(url).hostname, 'api.openai.com');
+    const request = JSON.parse(options.body);
+    const payload = JSON.parse(request.messages[1].content);
+    assert.equal(payload.policyId, 'ES-FAQ-DEDUCTIBLE-CLAIM');
+    assert.ok(payload.approvedSentences.some(sentence => sentence.includes('$950.50')));
+    return new Response([
+      'data: ' + JSON.stringify({ choices: [{ delta: { content: '[0]' } }] }),
+      'data: ' + JSON.stringify({ choices: [], usage: { prompt_tokens: 180, completion_tokens: 10 } }),
+      'data: [DONE]',
+      '',
+    ].join('\n\n'));
+  });
+  const result = await chat('If I choose a $950.50 deductible, how much do I pay when filing a claim?', {}, {
+    DB: db, OPENAI_API_KEY: 'test-provider-key',
+  });
+  assert.equal(result.evidence.engine, 'Public guide lookup');
+  assert.equal(result.evidence.provider, 'gpt-4o-mini');
+  assert.match(result.answer, /\$950\.50/);
+  assert.equal(result.metrics.modelStatus, 'called');
+  assert.equal(result.metrics.input, 180);
+  assert.equal(result.metrics.output, 10);
+  assert.ok(result.metrics.cost > 0);
+});
+
+test('OpenAI 429 quota and rate errors keep approved guidance and distinct statuses', async t => {
+  let code = 'insufficient_quota';
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ error: { code, message: 'Private provider diagnostics' } }, { status: 429 }));
+  const env = { DB: db, OPENAI_API_KEY: 'test-provider-key' };
+  const prompt = 'If I choose a $1,000 deductible, how much do I pay when filing a claim?';
+  for (const [providerCode, modelStatus, message] of [
+    ['insufficient_quota', 'quota', 'OpenAI API quota exhausted'],
+    ['credit_balance_exhausted', 'quota', 'OpenAI API quota exhausted'],
+    ['rate_limit_exceeded', 'rate-limited', 'OpenAI API rate limit'],
+  ]) {
+    code = providerCode;
+    const result = await chat(prompt, {}, env);
+    assert.equal(result.evidence.outcome, 'Policy fallback');
+    assert.equal(result.evidence.fallback, message);
+    assert.equal(result.metrics.modelStatus, modelStatus);
+    assert.equal(result.metrics.input, null);
+    assert.equal(result.metrics.cost, null);
+    assert.match(result.answer, /not a fee just to file/);
+  }
 });
 
 test('invalid request is rejected before starting a stream', async () => {
