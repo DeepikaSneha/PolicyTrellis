@@ -32,7 +32,7 @@ test('SQLite vector search filters by subscription and rejects unfamiliar querie
   const starter = await retrieve('How do I troubleshoot my sign in passkey?', 'Basic', { DB: db });
   assert.equal(pro.policy.id, 'ENH-ACCESS');
   assert.equal(starter.policy.id, 'BAS-ACCESS');
-  assert.equal(pro.engine, 'SQLite vector store');
+  assert.equal(pro.engine, 'SQLite sparse-vector index');
   assert.equal((await retrieve('How far is the moon?', 'Enhanced', { DB: db })).policy, null);
 });
 
@@ -52,7 +52,7 @@ test('an unseeded or mismatched Qdrant index falls back to SQLite', async t => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({result:{points:[]}}));
   const result = await retrieve('billing invoice download', 'Basic', { DB: db, QDRANT_URL:'https://vectors.example.test' });
   assert.equal(result.policy.id, 'ES-BILLING');
-  assert.equal(result.engine, 'SQLite vector store (provider fallback)');
+  assert.equal(result.engine, 'SQLite sparse-vector index (provider fallback)');
 });
 
 test('verified case workflow runs three account tools, retrieves policy and records one case across retries', async () => {
@@ -196,6 +196,28 @@ test('OpenAI 429 quota and rate errors keep approved guidance and distinct statu
     assert.equal(result.metrics.cost, null);
     assert.match(result.answer, /not a fee just to file/);
   }
+});
+
+test('offline retrieval expands common insurance paraphrases without claiming dense semantic search', async () => {
+  const cases = [
+    ['Where do I find my monthly bill statement?', 'ES-BILLING'],
+    ['My car was in a crash; how do I report it?', 'ES-FAQ-ACCIDENT'],
+    ['What medical care can a health policy help pay for?', 'ES-HEALTH'],
+    ['How can I follow the progress of a filed claim?', 'ES-CLAIMS'],
+  ];
+  for (const [question, expected] of cases) {
+    const result = await retrieve(question, 'Enhanced', { DB: db });
+    assert.equal(result.policy?.id, expected, question);
+  }
+});
+
+test('chat rejects cross-origin browser requests before processing the message', async () => {
+  const response = await handleChat(new Request('https://policytrellis.example/api/chat', {
+    method: 'POST',
+    headers: { origin: 'https://attacker.example', 'content-type': 'application/json' },
+    body: JSON.stringify({ session, account: 'pro-active', scenario: 'normal', message: 'hello' }),
+  }));
+  assert.equal(response.status, 403);
 });
 
 test('invalid request is rejected before starting a stream', async () => {

@@ -171,6 +171,6 @@ test('expanded FAQ passages are searchable in the SQLite vector index', async ()
   ]) {
     const result = await retrieve(query, 'Basic', { DB: db });
     assert.equal(result.policy?.id, id);
-    assert.equal(result.engine, 'SQLite vector store');
+    assert.equal(result.engine, 'SQLite sparse-vector index');
   }
 });

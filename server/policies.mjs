@@ -3,8 +3,32 @@ import { embed, semanticEnabled, supabaseRequest } from './semantic.mjs';
 import { policies } from './insurance-policies.mjs';
 export { policies };
 
-const stop = new Set('a an the is it my me can how do i we our for at with to does this that please and of in you your what about could would should on have get want need tell us'.split(' '));
-export const tokens = (value) => (value.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((word) => !stop.has(word));
+const stop = new Set('a an the is it my me can how do i we our for at with to does this that please and of in you your what about could would should on have get want need tell us where find'.split(' '));
+// Controlled insurance-domain synonym expansion improves paraphrase recall in the
+// offline sparse-vector fallback. This is lexical retrieval, not a substitute for
+// a configured dense-embedding provider.
+const synonyms = {
+  bill: ['invoice', 'billing'], statement: ['invoice', 'invoices', 'billing', 'receipt'], receipt: ['receipts', 'payment'],
+  paid: ['payment', 'payments'], cost: ['premium', 'price'], fee: ['premium', 'payment'],
+  monthly: ['installment', 'installments'], refund: ['credit', 'billing'],
+  accident: ['claim', 'claims'], crash: ['collision', 'claim'], wreck: ['collision', 'claim'],
+  stolen: ['theft', 'belongings'], robbed: ['theft', 'belongings'],
+  login: ['signin', 'sign', 'access'], log: ['signin', 'sign', 'access'],
+  password: ['credentials', 'reset', 'account'], username: ['account', 'signin'],
+  doctor: ['medical', 'health'], hospital: ['medical', 'health', 'treatment'],
+  medicine: ['prescription', 'health'], meds: ['prescription', 'health'],
+  animal: ['pet', 'veterinary'], puppy: ['dog', 'pet'], kitten: ['cat', 'pet'],
+  landlord: ['renters', 'renter', 'tenant'], apartment: ['renters', 'renter'],
+  house: ['home', 'homeowners', 'dwelling'], roof: ['homeowners', 'home', 'property'],
+  car: ['auto', 'vehicle'], vehicle: ['auto', 'car'],
+  beneficiary: ['beneficiaries', 'life'], death: ['life', 'beneficiary'],
+  follow: ['track', 'tracking', 'status'], progress: ['tracking', 'status'],
+  paperwork: ['documents', 'document'], papers: ['documents', 'document'],
+};
+export const tokens = (value) => {
+  const raw = (value.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((word) => !stop.has(word));
+  return [...raw, ...raw.flatMap((word) => synonyms[word] ?? [])];
+};
 const vocabulary = [...new Set(policies.flatMap((policy) => tokens(policy.terms)))].sort();
 export const vector = (value) => {
   const words = tokens(value);
@@ -83,13 +107,13 @@ export async function retrieve(query, tier, env, signal) {
     signal?.throwIfAborted();
     ranked = undefined;
     semantic = false;
-    engine = env.DB ? 'SQLite vector store (provider fallback)' : 'Embedded cosine index (provider fallback)';
+    engine = env.DB ? 'SQLite sparse-vector index (provider fallback)' : 'Embedded sparse-vector index (provider fallback)';
   }
   if (!ranked && env.DB) {
-    engine ??= 'SQLite vector store';
+    engine ??= 'SQLite sparse-vector index';
     ranked = await sqliteRank(env.DB, embedding, tier);
   } else if (!ranked) {
-    engine ??= 'Embedded cosine index';
+    engine ??= 'Embedded sparse-vector index';
     ranked = index.filter((row) => [tier, 'All'].includes(row.policy.tier))
       .map((row) => ({ ...row, score: row.vector.reduce((dot, weight, i) => dot + weight * embedding[i], 0) }))
       .sort((a, b) => b.score - a.score).slice(0, 2);

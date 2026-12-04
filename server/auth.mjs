@@ -103,7 +103,9 @@ export async function handleAuth(request, env) {
       return json({details:saved ? JSON.parse(saved.details) : {}});
     }
     if (request.method !== 'POST') return json({error:'Method not allowed.'},405);
-    if (request.headers.get('origin') !== url.origin) return json({error:'Open PolicyTrellis in its own browser tab.'},403);
+    if (request.headers.get('origin') !== url.origin) return json({
+      error:'This request came from a different address than the configured website. Open the current PolicyTrellis website and try again.',
+    },403);
     const announcedSize = Number(request.headers.get('content-length') || '0');
     if (announcedSize > 24_000) return json({error:'Request too large.'},413);
     const raw = await request.text();

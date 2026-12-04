@@ -473,18 +473,19 @@ function guide(product) {
 function validReturn(route) {
   return accountRoutes.includes(route) || route === 'policies/id-card' || route === 'claims/new' || /^claims\/CLM-[A-Z0-9]{4,16}$/.test(route);
 }
+const currentRoute = () => location.hash.slice(1).split('?')[0] || 'home';
 function render() {
-  const route = location.hash.slice(1).split('?')[0] || 'home';
+  const route = currentRoute();
   const [area, id, section] = route.split('/');
   const person = member();
   const product = productFor(id);
   const retrievingAccount = accountRoutes.includes(area);
   notice.textContent = message;
   message = '';
-  identity.innerHTML = person
+  identity.innerHTML = account
     ? '<a class="button small secondary" href="#account">Your account</a><details class="profile-menu"><summary>Your profile</summary><nav aria-label="Profile menu"><a href="#profile">Profile settings</a><a href="#details">Contact &amp; insurance details</a><a href="#documents">Application documents</a><a href="#password">Change password</a><a href="#billing">Billing access</a><a href="#claims">Claims</a></nav></details><button class="button small" data-signout>Sign out</button>'
-    : '<a class="button small secondary" href="#signin">Sign in</a>';
-  if ((['signin','register'].includes(area) || retrievingAccount) && !person) {
+    : '<a class="button small secondary" href="#signin" data-start-login>Sign in</a><a class="button small" href="#register" data-start-register>Create account</a>';
+  if ((['signin','register'].includes(area) && !account) || (retrievingAccount && !person)) {
     if (retrievingAccount) pending = route;
     page.innerHTML = signInPage(area === 'register');
   } else if (['signin','register'].includes(area)) {
@@ -573,21 +574,21 @@ function login(id, realAccount = null) {
   storeSet('sessionStorage', sessionKey, realAccount ? null : id);
   const route = validReturn(pending ?? '') ? pending : 'account';
   pending = null;
-  notify('You’re signed in.');
+  notify(realAccount ? 'You’re signed in.' : 'You’re browsing as a guest.');
   go(route);
 }
-async function signOut(destination = 'home', returnRoute = null) {
+async function signOut() {
   if (account) {
     try { await authRequest('logout'); }
     catch (error) { notify(error.message); render(); return; }
   }
   account = null;
   signedIn = null;
-  pending = returnRoute;
+  pending = null;
   claimFormOpen = false;
   storeSet('sessionStorage',sessionKey,null);
   notify('You’re signed out.');
-  go(destination);
+  go('home');
 }
 function savePlanEstimate(product,level,target,estimate) {
   const person = member();
@@ -687,18 +688,30 @@ document.addEventListener('submit',event=>{
   if (member()) fileClaim(member(),data,form);
 });
 window.addEventListener('hashchange', () => {
-  if (location.hash !== '#claims') claimFormOpen = false;
-  if (!location.hash.startsWith('#register') && !location.hash.startsWith('#signin') && !accountRoutes.includes(location.hash.slice(1))) pending = null;
+  const route = currentRoute();
+  if (route !== 'claims') claimFormOpen = false;
+  if (route !== 'register' && route !== 'signin' && !validReturn(route)) pending = null;
   render();
 });
 
 async function authRequest(route, data = {}, method = route === 'session' ? 'GET' : 'POST') {
-  const response = await fetch('/api/auth/' + route, {
-    method,
-    ...(method === 'GET' ? {} : { headers:{'content-type':'application/json'}, body:JSON.stringify(data) }),
-  });
-  const outcome = await response.json().catch(() => ({}));
+  let response;
+  try {
+    response = await fetch('/api/auth/' + route, {
+      method, signal:AbortSignal.timeout(12000),
+      ...(method === 'GET' ? {} : { headers:{'content-type':'application/json'}, body:JSON.stringify(data) }),
+    });
+  } catch {
+    throw new Error('The account service took too long or could not be reached. Please try again.');
+  }
+  const outcome = await response.json().catch(() => null);
+  if (!outcome || typeof outcome !== 'object' || Array.isArray(outcome)) {
+    throw new Error('The account service returned an unexpected response. Open the deployed PolicyTrellis website and try again.');
+  }
   if (!response.ok) throw new Error(outcome.error ?? 'The account service did not respond. Please try again.');
+  if (['register','login','passkey-login'].includes(route) && typeof outcome.account?.id !== 'string') {
+    throw new Error('The account service did not confirm your session. Please try signing in again.');
+  }
   return outcome;
 }
 function syncAccount(person) {
@@ -814,8 +827,9 @@ document.addEventListener('click',event=>{
   const guestAuth = event.target.closest('[data-start-register],[data-start-login]');
   if (guestAuth) {
     event.preventDefault();
-    const returnRoute = location.hash.slice(1);
-    signOut(guestAuth.hasAttribute('data-start-login') ? 'signin' : 'register',['details','documents'].includes(returnRoute) ? returnRoute : null);
+    const route = currentRoute();
+    if (validReturn(route)) pending = route;
+    go(guestAuth.hasAttribute('data-start-login') ? 'signin' : 'register');
   }
 });
 (async () => {
@@ -825,8 +839,9 @@ document.addEventListener('click',event=>{
       syncAccount(result.account);
       signedIn = result.account.id;
     }
-  } catch {
-    if (location.hash === '#signin' || location.hash === '#register') notify('The account service did not respond. Try signing in again or continue as a guest.');
+  } catch (error) {
+    const route = currentRoute();
+    if (route === 'signin' || route === 'register' || validReturn(route)) notify(error.message);
   }
   render();
 })();

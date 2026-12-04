@@ -9,13 +9,11 @@ import { useVoice } from './voice.js';
 import { memberHelp } from './member-help.js';
 import './style.css';
 
-const directSite = 'https://policytrellis.snehadeepika99.chatgpt.site';
-const siteOrigin = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) ? location.origin : directSite;
 const initialVoice = new URLSearchParams(location.search);
 const embedded = window.top !== window;
 
 function VoicePreviewHelp({ language }) {
-  const directVoice = siteOrigin + '/support?' + new URLSearchParams({ voice:'1', lang:language });
+  const directVoice = location.origin + '/support?' + new URLSearchParams({ voice:'1', lang:language });
   const [copyStatus, setCopyStatus] = useState('');
   const address = useRef(null);
   async function copyVoiceAddress() {
@@ -29,7 +27,7 @@ function VoicePreviewHelp({ language }) {
     }
   }
   return <div className="voice-preview-help">
-    <p>The ChatGPT preview cannot request microphone access. Open PolicyTrellis directly in Chrome, then select <strong>Ask by voice</strong>. If Chrome asks for permission, select <strong>Allow</strong>.</p>
+    <p>This embedded view cannot request microphone access. Open PolicyTrellis directly in Chrome, then select <strong>Ask by voice</strong>. If Chrome asks for permission, select <strong>Allow</strong>.</p>
     <div className="voice-preview-actions">
       <a className="plain" href={directVoice} target="_top">Open PolicyTrellis voice in this tab</a>
       <button className="plain" type="button" onClick={copyVoiceAddress}>Copy voice address</button>

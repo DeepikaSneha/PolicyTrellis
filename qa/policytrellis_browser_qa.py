@@ -237,6 +237,53 @@ class BrowserQA(unittest.TestCase):
         self.page.goto(self.base + '/#policies')
         expect(self.page.locator('.auth-form').get_by_label('Email address')).to_be_visible()
 
+    def test_guest_can_create_account_then_sign_back_in(self):
+        self.page.goto(self.base + '/#signin')
+        self.page.get_by_role('button', name='Continue as guest').click()
+        header = self.page.locator('#identity')
+        expect(header.get_by_role('link', name='Create account', exact=True)).to_be_visible()
+        expect(header.get_by_role('button', name='Sign out')).to_have_count(0)
+        self.page.get_by_role('link', name='View your policy').click()
+        header.get_by_role('link', name='Create account', exact=True).click()
+        form = self.page.locator('.auth-form')
+        email = f'qa-{uuid4().hex}@example.test'
+        password = 'Practice password 301!'
+        form.get_by_label('Display name').fill('Returning QA Member')
+        form.get_by_label('Email address').fill(email)
+        form.get_by_label('Create a password').fill(password)
+        form.get_by_label('Confirm password').fill('Different password 301!')
+        form.get_by_role('button', name='Create account').click()
+        expect(form.get_by_role('alert')).to_have_text('Passwords do not match.')
+        form.get_by_label('Confirm password').fill(password)
+        form.get_by_role('button', name='Create account').click()
+        expect(self.page).to_have_url(re.compile(r'/#policies$'))
+        expect(header.get_by_text('Your profile')).to_be_visible()
+        expect(self.page.get_by_text('You don’t have any policies yet.')).to_be_visible()
+        header.get_by_role('button', name='Sign out').click()
+        header.get_by_role('link', name='Sign in', exact=True).click()
+        form.get_by_label('Email address').fill(email)
+        form.get_by_label('Password').fill('Incorrect password 999!')
+        form.get_by_role('button', name='Sign in', exact=True).click()
+        expect(form.get_by_role('alert')).to_have_text('Email or password is incorrect.')
+        expect(header.get_by_role('link', name='Create account', exact=True)).to_be_visible()
+        form.get_by_label('Password').fill(password)
+        form.get_by_role('button', name='Sign in', exact=True).click()
+        expect(self.page.get_by_role('heading', name='Member center')).to_be_visible()
+        self.page.reload()
+        expect(header.get_by_role('button', name='Sign out')).to_be_visible()
+
+    def test_static_host_response_has_actionable_account_error(self):
+        self.page.route('**/api/auth/login', lambda route: route.fulfill(
+            status=200, content_type='text/html', body='<html><body>Portal</body></html>',
+        ))
+        self.page.goto(self.base + '/#signin')
+        form = self.page.locator('.auth-form')
+        form.get_by_label('Email address').fill('someone@example.test')
+        form.get_by_label('Password').fill('Practice password 301!')
+        form.get_by_role('button', name='Sign in', exact=True).click()
+        expect(form.get_by_role('alert')).to_contain_text('Open the deployed PolicyTrellis website')
+        expect(self.page.locator('#identity').get_by_role('link', name='Create account')).to_be_visible()
+
     def check_embedded_sign_in_guidance(self, prompt):
         self.page.goto(self.base + '/')
         self.page.locator('#support-launch').click()

@@ -34,7 +34,23 @@ export default {
     const path = new URL(request.url).pathname;
     if (path.startsWith('/api/auth/')) return handleAuth(request, env);
     if (path === '/api/chat') return handleChat(request, env);
-    if (path === '/api/health') return Response.json({ ok:true, vector:env.SUPABASE_URL && env.SUPABASE_SERVER_KEY && env.OPENAI_API_KEY ? 'pgvector' : env.QDRANT_URL ? 'qdrant' : env.DB ? 'sqlite' : 'embedded', model:Boolean(env.OPENAI_API_KEY), memberAccess:Boolean(env.DB) });
+    if (path === '/api/health') return Response.json({
+      ok:true,
+      status:'running',
+      vector:env.SUPABASE_URL && env.SUPABASE_SERVER_KEY && env.OPENAI_API_KEY
+        ? 'pgvector' : env.QDRANT_URL ? 'qdrant' : env.DB ? 'sqlite' : 'embedded',
+      model:Boolean(env.OPENAI_API_KEY?.trim()),
+      retrieval:env.SUPABASE_URL && env.SUPABASE_SERVER_KEY && env.OPENAI_API_KEY
+        ? 'supabase-pgvector-dense'
+        : env.QDRANT_URL ? 'qdrant-sparse-vectors'
+        : env.DB ? 'sqlite-sparse-vectors' : 'embedded-sparse-vectors',
+      semanticEmbeddings:Boolean(env.SUPABASE_URL && env.SUPABASE_SERVER_KEY && env.OPENAI_API_KEY),
+      modelGeneration:env.OPENAI_API_KEY?.trim() ? 'configured' : 'disabled-no-provider-key',
+      voice:'browser-web-speech-api',
+      memberAccess:Boolean(env.DB),
+      persistence:env.DB ? 'configured' : 'not-configured',
+      timestamp:new Date().toISOString(),
+    });
     if (!['GET','HEAD'].includes(request.method) || !Object.hasOwn(assets,path)) return new Response('Not found',{status:404});
     const [body,type] = assets[path];
     return new Response(request.method === 'HEAD' ? null : body, {headers:{
