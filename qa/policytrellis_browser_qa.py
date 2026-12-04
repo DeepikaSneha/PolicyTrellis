@@ -162,6 +162,33 @@ class BrowserQA(unittest.TestCase):
                 expected = 'Contact support' if scenario == 'tool' else 'Policy fallback'
                 expect(reply.locator('.outcome')).to_have_text(expected)
                 expect(self.page.locator('.observability')).to_contain_text(re.compile(pattern, re.I))
+                step = self.page.locator('.steps li.failed' if scenario == 'tool' else '.steps li.fallback')
+                expect(step).to_contain_text('Step failed' if scenario == 'tool' else 'Policy fallback used')
+                expect(self.page.locator('.steps .lucide-x')).to_have_count(0)
+
+    def test_quota_fallback_keeps_diagnostics_without_failed_icon(self):
+        events = [
+            ('step', {'id': 'compose', 'name': 'Compose grounded reply', 'status': 'failed',
+                      'ms': 224, 'detail': 'OpenAI API quota exhausted'}),
+            ('evidence', {'outcome': 'Policy fallback', 'provider': 'Policy fallback',
+                          'fallback': 'OpenAI API quota exhausted'}),
+            ('delta', {'text': 'Open Billing & payments.'}),
+            ('metrics', {'first': 360, 'total': 3239, 'input': None, 'output': None,
+                         'cost': None, 'modelStatus': 'quota'}),
+        ]
+        stream = ''.join(f'event: {event}\ndata: {json.dumps(data)}\n\n' for event, data in events)
+        self.page.route('**/api/chat', lambda route: route.fulfill(
+            status=200, content_type='text/event-stream', body=stream,
+        ))
+        self.page.goto(self.base + '/support')
+        self.send(self.page, 'Where can I download my billing invoices?')
+        expect(self.wait_for_reply(self.page)).to_contain_text('Open Billing')
+        step = self.page.locator('.steps li.fallback')
+        expect(step).to_contain_text('Policy fallback used')
+        expect(step).to_contain_text('OpenAI API quota exhausted')
+        expect(step).to_contain_text('224 ms')
+        expect(self.page.locator('.steps .lucide-x')).to_have_count(0)
+        expect(self.page.locator('.metrics')).to_contain_text('Usage unavailable')
 
     def test_provider_usage_fixture_renders_tokens_and_cost(self):
         events = [

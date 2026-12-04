@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
-  Activity, ArrowUp, AudioLines, Bookmark, BookOpen, Check, ChevronDown, Circle, CircleHelp, Clock3, Copy,
+  Activity, ArrowUp, AudioLines, Bookmark, BookOpen, Check, ChevronDown, Circle, CircleAlert, CircleHelp, Clock3, Copy,
   FileText, Headphones, Menu, MessageCircle, Mic, Pencil, ShieldCheck, Square, Terminal, X, Zap,
 } from 'lucide-react';
 import { newChat, SettingsDialog, Sidebar, usePortalAccount, useWorkspace } from './workspace.jsx';
@@ -398,11 +398,21 @@ function App({ account }) {
             <div className="trace-state"><span className={'state-light ' + (busy ? 'running' : '')}></span>{trace?.summary || 'Waiting for a request'}</div>
             <section className="obs-section">
               <h3><Zap size={14} /> Tool execution</h3>
-              <ol className="steps">{steps.map((step) => <li key={step.id} className={step.status || 'pending'}>
-                <span className="step-icon">{step.status === 'done' ? <Check size={12} /> : step.status === 'failed' ? <X size={12} /> : step.status === 'running' ? <Activity size={12} /> : <Circle size={8} />}</span>
-                <div><strong>{step.name}</strong>{step.detail && <small>{step.detail}</small>}</div>
-                <span className="step-time">{step.ms === undefined ? '—' : step.ms + ' ms'}</span>
-              </li>)}</ol>
+              <ol className="steps">{steps.map((step) => {
+                const fallback = step.id === 'compose' && trace?.evidence?.outcome === 'Policy fallback';
+                const status = fallback ? 'fallback' : step.status || 'pending';
+                const Icon = { done: Check, failed: CircleAlert, fallback: CircleAlert, running: Activity }[status] || Circle;
+                return <li key={step.id} className={status}>
+                  <span className="step-icon" aria-hidden="true"><Icon size={status === 'pending' ? 8 : 12} /></span>
+                  <div>
+                    <strong>{step.name}</strong>
+                    {fallback && <small className="step-fallback">Policy fallback used</small>}
+                    {status === 'failed' && <small>Step failed</small>}
+                    {step.detail && <small>{step.detail}</small>}
+                  </div>
+                  <span className="step-time">{step.ms === undefined ? '—' : step.ms + ' ms'}</span>
+                </li>;
+              })}</ol>
             </section>
             <section className="obs-section">
               <h3><Clock3 size={14} /> Performance</h3>

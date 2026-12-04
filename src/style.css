@@ -97,6 +97,8 @@ option{background:#14242b}
 .step-icon{background:#1d2d36;color:#859ca5;width:20px;height:20px;border-radius:5px;display:grid;place-items:center}
 .steps .done .step-icon,.steps .running .step-icon{color:var(--teal);background:#223b3b}
 .steps .failed .step-icon{color:#ffad9c;background:#4a2a2a}
+.steps .fallback .step-icon{color:#f3cf87;background:#3d3424}
+.steps .fallback .step-fallback{color:#f3cf87}
 .steps strong{font-weight:560}
 .steps small{display:block;color:#9bb2ba;margin-top:2px}
 .step-time,.metrics dd{font-variant-numeric:tabular-nums;color:#9fb8be}
