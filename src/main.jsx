@@ -1,458 +1,374 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
-import {
-  Activity, ArrowUp, AudioLines, Bookmark, BookOpen, Check, ChevronDown, Circle, CircleAlert, CircleHelp, Clock3, Copy,
-  FileText, Headphones, Menu, MessageCircle, Mic, Pencil, ShieldCheck, Square, Terminal, X, Zap,
-} from 'lucide-react';
-import { newChat, SettingsDialog, Sidebar, usePortalAccount, useWorkspace } from './workspace.jsx';
-import { useVoice } from './voice.js';
-import { memberHelp } from './member-help.js';
-import './style.css';
+"""Browser acceptance checks for the supplied PolicyTrellis build.
 
-const initialVoice = new URLSearchParams(location.search);
-const embedded = window.top !== window;
+Run from the project folder after `npm run build`.
+Requires Python Playwright and Chromium. CHROMIUM_PATH can select an installed browser.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from urllib.error import URLError
+from urllib.request import urlopen
+from uuid import uuid4
 
-function VoicePreviewHelp({ language }) {
-  const directVoice = location.origin + '/support?' + new URLSearchParams({ voice:'1', lang:language });
-  const [copyStatus, setCopyStatus] = useState('');
-  const address = useRef(null);
-  async function copyVoiceAddress() {
-    try {
-      await navigator.clipboard.writeText(directVoice);
-      setCopyStatus('Address copied. Paste it into this tab’s address bar.');
-    } catch {
-      address.current.focus();
-      address.current.select();
-      setCopyStatus('Copy the selected address into this tab’s address bar.');
-    }
+from playwright.sync_api import expect, sync_playwright
+
+
+VOICE_FIXTURE = """
+window.qaSpeech = { said: [], cancelled: 0 };
+navigator.mediaDevices.getUserMedia = async () => {
+  const context = new AudioContext();
+  const oscillator = context.createOscillator();
+  const destination = context.createMediaStreamDestination();
+  oscillator.connect(destination);
+  oscillator.start();
+  window.qaVoiceTrack = destination.stream.getAudioTracks()[0];
+  const stop = window.qaVoiceTrack.stop.bind(window.qaVoiceTrack);
+  window.qaVoiceTrack.stop = () => { stop(); context.close().catch(() => {}); };
+  return destination.stream;
+};
+Object.defineProperty(window, 'speechSynthesis', { value: {
+  speak(utterance) { window.qaSpeech.said.push(utterance.text); },
+  cancel() { window.qaSpeech.cancelled++; }
+} });
+window.SpeechRecognition = class {
+  constructor() { window.qaRecognition = this; }
+  start() { queueMicrotask(() => this.onstart?.()); }
+  stop() { queueMicrotask(() => this.onend?.()); }
+  abort() { this.stop(); }
+  words(text, final) {
+    this.onresult?.({resultIndex: 0, results: [{0: {transcript: text}, isFinal: final}]});
   }
-  return <div className="voice-preview-help">
-    <p>This embedded view cannot request microphone access. Open PolicyTrellis directly in Chrome, then select <strong>Ask by voice</strong>. If Chrome asks for permission, select <strong>Allow</strong>.</p>
-    <div className="voice-preview-actions">
-      <a className="plain" href={directVoice} target="_top">Open PolicyTrellis voice in this tab</a>
-      <button className="plain" type="button" onClick={copyVoiceAddress}>Copy voice address</button>
-    </div>
-    <label>PolicyTrellis voice address
-      <input ref={address} type="url" value={directVoice} readOnly onFocus={event => event.target.select()} />
-    </label>
-    {copyStatus && <p role="status">{copyStatus}</p>}
-  </div>;
-}
+};
+"""
 
-const examples = [
-  { icon: ShieldCheck, title: 'Pet coverage', question: 'What does pet insurance cover?', label: 'Review accident and illness options' },
-  { icon: FileText, title: 'Find a receipt', question: 'Where can I find my billing payment receipts?', label: 'See billing instructions' },
-  { icon: FileText, title: 'Track a claim', question: 'How do I track my claim status?', label: 'Find the claim reference and status' },
-  { icon: Headphones, title: 'Open a support case', question: 'Open a support case for an account login issue.', label: 'Run the simulated workflow' },
-];
-const flow = [
-  ['identity', 'Verify account context'], ['tier', 'Check plan tier'], ['contract', 'Check contract'], ['search', 'Search policy index'],
-];
-function App({ account }) {
-  const { workspace, setWorkspace, ready, sync } = useWorkspace(account);
-  const memory = workspace.current;
-  const [settings, setSettings] = useState(false);
-  const [navOpen, setNavOpen] = useState(false);
-  const [selectedPin, setSelectedPin] = useState(null);
-  const [edit, setEdit] = useState(null);
-  const [feedback, setFeedback] = useState('');
-  function setMemory(update) {
-    setWorkspace((store) => {
-      const chat = { ...update(store.current), updated: Date.now() };
-      return { ...store, current: chat, chats: chat.messages.length ? { ...store.chats, [chat.session]: chat } : store.chats };
-    });
-  }
-  const [draft, setDraft] = useState('');
-  const [scenario, setScenario] = useState('normal');
-  const [opened, setOpened] = useState(true);
-  const [trace, setTrace] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState(() => initialVoice.get('voice') === '1' ? 'voice' : 'chat');
-  const [voiceLanguage, setVoiceLanguage] = useState(() => initialVoice.get('lang') === 'te-IN' ? 'te-IN' : 'en-US');
-  const active = useRef(null);
-  const transcript = useRef(null);
-  const sequence = useRef(0);
-  const previous = useRef(memory.previous);
 
-  const voice = useVoice((text, language) => send(text, 'voice', { language }));
-  useEffect(() => {
-    if (transcript.current) transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [memory.messages]);
-  useEffect(() => {
-    if (selectedPin) document.getElementById(selectedPin.id)?.scrollIntoView({ block: 'center' });
-  }, [selectedPin]);
-  useEffect(() => () => active.current?.controller.abort(), []);
-  useEffect(() => {
-    function closeWidget(event) {
-      if (event.source === window.parent && event.origin === location.origin && event.data?.type === 'eversure:close-chat') {
-        voice.stop();
-        interrupt();
-        setMode('chat');
-      }
-    }
-    window.addEventListener('message', closeWidget);
-    return () => window.removeEventListener('message', closeWidget);
-  });
-  useEffect(() => { previous.current = memory.previous; }, [memory.session, ready]);
+class BrowserQA(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        project = Path.cwd()
+        if not (project / 'dist/server/index.js').is_file():
+            raise RuntimeError('Run npm run build in the PolicyTrellis folder first.')
+        scratch = tempfile.TemporaryDirectory(prefix='policytrellis-qa-')
+        cls.addClassCleanup(scratch.cleanup)
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            port = reservation.getsockname()[1]
+        cls.base = f'http://127.0.0.1:{port}'
+        env = os.environ.copy()
+        for name in ('OPENAI_API_KEY', 'QDRANT_URL', 'QDRANT_API_KEY',
+                     'SUPABASE_URL', 'SUPABASE_SERVER_KEY'):
+            env.pop(name, None)
+        env['EVERSURE_DB_PATH'] = str(Path(scratch.name) / 'qa.sqlite')
+        log = (Path(scratch.name) / 'server.log').open('w+')
+        cls.addClassCleanup(log.close)
+        server = subprocess.Popen(
+            ['node', 'server/node.mjs', '--host', '127.0.0.1', '--port', str(port)],
+            env=env, stdout=log, stderr=subprocess.STDOUT,
+        )
+        cls.addClassCleanup(cls.stop_server, server)
+        for _ in range(60):
+            try:
+                with urlopen(cls.base + '/api/health', timeout=1) as response:
+                    if response.status == 200:
+                        break
+            except URLError:
+                if server.poll() is not None:
+                    break
+                time.sleep(0.15)
+        else:
+            raise RuntimeError('Local app did not answer its health check.')
+        if server.poll() is not None:
+            log.seek(0)
+            raise RuntimeError(log.read())
+        playwright = sync_playwright().start()
+        cls.addClassCleanup(playwright.stop)
+        cls.browser = playwright.chromium.launch(
+            executable_path=os.environ.get('CHROMIUM_PATH'),
+            args=['--autoplay-policy=no-user-gesture-required'],
+        )
+        cls.addClassCleanup(cls.browser.close)
 
-  function interrupt() {
-    const turn = active.current;
-    if (!turn) return;
-    active.current = null;
-    turn.controller.abort();
-    setBusy(false);
-    setMemory((current) => ({
-      ...current, messages: current.messages.map((item) => item.id === turn.id
-        ? { ...item, text: item.text.trim() || 'Response interrupted.', status: 'Interrupted' }
-        : item),
-    }));
-    setTrace((current) => current && ({ ...current, summary: 'Interrupted' }));
-  }
+    @staticmethod
+    def stop_server(server):
+        if server.poll() is None:
+            server.terminate()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                server.wait()
 
-  function switchChat(chat) {
-    if (chat.session === memory.session) return;
-    interrupt();
-    voice.stop();
-    previous.current = chat.previous;
-    setWorkspace((store) => ({ ...store, current: store.chats[chat.session] ?? chat }));
-    setTrace(null);
-    setDraft('');
-    setEdit(null);
-    setMode('chat');
-    setNavOpen(false);
-  }
+    def setUp(self):
+        self.context = self.browser.new_context(
+            viewport={'width': 1440, 'height': 1000}, permissions=['microphone'],
+        )
+        self.addCleanup(self.context.close)
+        self.page = self.context.new_page()
+        self.errors = []
+        self.page.on('pageerror', lambda error: self.errors.append(str(error)))
+        self.page.set_default_timeout(12000)
 
-  function reset(account = memory.account) {
-    switchChat(newChat(account));
-  }
+    def tearDown(self):
+        self.assertEqual(self.errors, [], 'Uncaught browser errors')
 
-  function selectPin(pin) {
-    const chat = workspace.chats[pin.chat];
-    if (!chat) return;
-    switchChat(chat);
-    setSelectedPin({ id: pin.message });
-    setNavOpen(false);
-  }
+    @staticmethod
+    def send(view, question):
+        view.get_by_role('textbox', name='Message', exact=True).fill(question)
+        view.get_by_role('button', name='Send message').click()
 
-  function saveAnswer(item) {
-    setWorkspace((store) => ({
-      ...store,
-      pins: store.pins.some((pin) => pin.message === item.id)
-        ? store.pins.filter((pin) => pin.message !== item.id)
-        : [{ chat: memory.session, message: item.id, title: item.source?.title ?? item.text.trim().slice(0, 56) }, ...store.pins],
-    }));
-  }
+    @staticmethod
+    def wait_for_reply(view):
+        expect(view.get_by_role('button', name='Stop response')).to_have_count(0, timeout=12000)
+        return view.locator('.message.agent').last
 
-  async function copyMessage(item) {
-    try {
-      await navigator.clipboard.writeText(item.text.trim() + (item.source ? '\n\nSource: ' + item.source.id + ' · ' + item.source.title : ''));
-      setFeedback('Message copied.');
-    } catch {
-      setFeedback('Copy unavailable. You can select and copy the text.');
-    }
-  }
+    def test_case_stream_and_observability(self):
+        self.page.goto(self.base + '/support')
+        self.send(self.page, 'Open a support case for an account login issue.')
+        expect(self.page.locator('.steps li.running').first).to_be_visible()
+        expect(self.page.locator('.steps li.done')).to_have_count(5, timeout=12000)
+        answer = self.wait_for_reply(self.page)
+        expect(answer.locator('.message-text')).to_contain_text('Simulated priority support case')
+        expect(self.page.locator('.metrics')).to_contain_text(re.compile(r'\d+ ms'))
+        expect(self.page.locator('.metrics')).to_contain_text('Policy or workflow only')
+        expect(self.page.locator('.metrics')).to_contain_text('No generation charge')
+        expect(self.page.locator('.evidence')).to_contain_text('SQLite')
+        toggle = self.page.locator('.trace-toggle')
+        toggle.click()
+        expect(self.page.get_by_role('complementary', name='Observability')).to_have_count(0)
+        toggle.click()
+        expect(self.page.locator('.steps li.done')).to_have_count(5)
 
-  function submitEdit() {
-    const original = memory.messages.findIndex((item) => item.id === edit.id && item.role === 'user');
-    if (original < 0 || !edit.text.trim()) return;
-    const chat = newChat(memory.account);
-    // The original exchange stays in Recent chats. Only earlier questions are carried
-    // forward, so a copied prefix can't reuse message IDs or replay an action.
-    const context = memory.messages.slice(0, original).filter((item) => item.role === 'user').at(-1)?.text ?? '';
-    switchChat(chat);
-    send(edit.text, 'chat', { chat, context, preview: true });
-  }
+    def test_billing_prompt_trace_and_provider_fallbacks(self):
+        self.page.goto(self.base + '/support')
+        question = 'Where can I download my billing invoices?'
+        self.send(self.page, question)
+        reply = self.wait_for_reply(self.page)
+        expect(reply.locator('.message-text')).to_contain_text('issuing insurer’s secure billing portal')
+        expect(reply.get_by_role('link', name='Open Billing & payments')).to_have_attribute('href', '/#billing')
+        expect(self.page.locator('.metrics')).to_contain_text('Model key required')
+        self.page.get_by_text('View system prompt', exact=True).click()
+        expect(self.page.locator('.evidence')).to_contain_text('Policy template:')
+        for scenario, pattern in [('timeout', 'timeout'), ('rate', 'rate limit'), ('tool', 'tier service')]:
+            with self.subTest(scenario=scenario):
+                self.page.get_by_role('combobox', name='Failure simulation').select_option(scenario)
+                self.send(self.page, question)
+                reply = self.wait_for_reply(self.page)
+                expected = 'Contact support' if scenario == 'tool' else 'Policy fallback'
+                expect(reply.locator('.outcome')).to_have_text(expected)
+                expect(self.page.locator('.observability')).to_contain_text(re.compile(pattern, re.I))
+                step = self.page.locator('.steps li.failed' if scenario == 'tool' else '.steps li.fallback')
+                expect(step).to_contain_text('Step failed' if scenario == 'tool' else 'Policy fallback used')
+                expect(self.page.locator('.steps .lucide-x')).to_have_count(0)
 
-  async function send(text, inputMode = 'chat', options = {}) {
-    const message = text.trim().slice(0, 700);
-    if (!message || !ready) return;
-    interrupt();
-    if (inputMode === 'voice') voice.silence();
-    else voice.stop();
-    setFeedback('');
-    const chat = options.chat ?? memory;
-    const controller = new AbortController();
-    const id = chat.session + ':' + Date.now() + ':' + ++sequence.current;
-    const turn = { controller, id };
-    active.current = turn;
-    setBusy(true);
-    setDraft('');
-    setTrace({ steps: {}, evidence: null, metrics: null, summary: 'Running' });
-    setMemory((current) => ({
-      ...current, previous: message, messages: [...current.messages, { id: id + ':user', role: 'user', text: message, mode: inputMode }, { id, role: 'agent', text: '', mode: inputMode }],
-    }));
-    const context = options.context ?? previous.current;
-    previous.current = message;
-    let answer = '';
-    let finished = false;
-    const updateAnswer = (fields) => setMemory((current) => ({
-      ...current, messages: current.messages.map((entry) => entry.id === id ? { ...entry, ...fields } : entry),
-    }));
-    try {
-      const local = memberHelp(message, account, options.language);
-      if (local) {
-        answer = local.text;
-        updateAnswer({text:answer, link:local.href ? {href:local.href,label:local.label} : null,status:'Account records'});
-        setTrace({steps:{lookup:{id:'lookup',name:'Check local member records',status:'done',detail:'This browser'}}, evidence:null,metrics:null,summary:'Account records'});
-        if (inputMode === 'voice') voice.speak(answer, options.language);
-        return;
-      }
-      const response = await fetch('/api/chat', {
-        method: 'POST', signal: controller.signal, headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ session: chat.session, account: chat.account, scenario, message, previous: context, preview: options.preview === true }),
-      });
-      if (!response.ok || !response.body) throw new Error('Stream unavailable');
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = '';
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done || active.current !== turn) break;
-        buffer += value;
-        let end;
-        while ((end = buffer.indexOf('\n\n')) >= 0) {
-          const frame = buffer.slice(0, end);
-          buffer = buffer.slice(end + 2);
-          const [event, payload] = frame.split('\n');
-          const data = JSON.parse(payload.slice(6));
-          switch (event.slice(7)) {
-            case 'step':
-              setTrace((current) => ({ ...current, steps: { ...current.steps, [data.id]: data } }));
-              break;
-            case 'evidence':
-              setTrace((current) => ({ ...current, evidence: data, summary: data.outcome }));
-              updateAnswer({ source: data.source, link: data.link, status: data.outcome });
-              break;
-            case 'delta':
-              answer += data.text;
-              updateAnswer({ text: answer });
-              break;
-            case 'metrics':
-              finished = true;
-              setTrace((current) => ({ ...current, metrics: data }));
-              break;
-          }
-        }
-      }
-      if (active.current === turn && !finished) throw new Error('Incomplete stream');
-      if (active.current === turn && inputMode === 'voice') voice.speak(answer, options.language);
-    } catch {
-      if (active.current === turn) {
-        setTrace((current) => ({ ...current, summary: 'Connection lost' }));
-        updateAnswer({ text: (answer && answer.trim() + '\n\n') + 'The connection ended before the response completed. Please try again.', status: 'Connection lost' });
-      }
-    } finally {
-      if (active.current === turn) {
-        active.current = null;
-        setBusy(false);
-      }
-    }
-  }
+    def test_quota_fallback_keeps_diagnostics_without_failed_icon(self):
+        events = [
+            ('step', {'id': 'compose', 'name': 'Compose grounded reply', 'status': 'failed',
+                      'ms': 224, 'detail': 'OpenAI API quota exhausted'}),
+            ('evidence', {'outcome': 'Policy fallback', 'provider': 'Policy fallback',
+                          'fallback': 'OpenAI API quota exhausted'}),
+            ('delta', {'text': 'Open Billing & payments.'}),
+            ('metrics', {'first': 360, 'total': 3239, 'input': None, 'output': None,
+                         'cost': None, 'modelStatus': 'quota'}),
+        ]
+        stream = ''.join(f'event: {event}\ndata: {json.dumps(data)}\n\n' for event, data in events)
+        self.page.route('**/api/chat', lambda route: route.fulfill(
+            status=200, content_type='text/event-stream', body=stream,
+        ))
+        self.page.goto(self.base + '/support')
+        self.send(self.page, 'Where can I download my billing invoices?')
+        expect(self.wait_for_reply(self.page)).to_contain_text('Open Billing')
+        step = self.page.locator('.steps li.fallback')
+        expect(step).to_contain_text('Policy fallback used')
+        expect(step).to_contain_text('OpenAI API quota exhausted')
+        expect(step).to_contain_text('224 ms')
+        expect(self.page.locator('.steps .lucide-x')).to_have_count(0)
+        expect(self.page.locator('.metrics')).to_contain_text('Usage unavailable')
 
-  const selectVoice = () => {
-    setMode('voice');
-    if (voice.enabled || voice.blockedByPolicy) return;
-    interrupt();
-    voice.start(voiceLanguage);
-  };
-  const selectChat = () => {
-    voice.stop();
-    setMode('chat');
-  };
-  const steps = [...flow.map(([id, name]) => trace?.steps[id] || { id, name }), ...Object.values(trace?.steps ?? {}).filter((step) => !flow.some(([id]) => id === step.id))];
-  const currentStep = Object.values(trace?.steps ?? {}).find((step) => step.status === 'running');
-  const metrics = trace?.metrics;
-  const modelLabel = {
-    called: 'Usage unavailable',
-    failed: 'Provider request failed',
-    quota: 'OpenAI quota exhausted',
-    'rate-limited': 'OpenAI rate limit',
-    simulated: 'Simulated provider failure',
-    unconfigured: 'Model key required',
-    skipped: 'Policy or workflow only',
-  }[metrics?.modelStatus] ?? 'Usage unavailable';
-  const tokenLabel = !metrics ? '—' : metrics.input == null ? modelLabel : metrics.input + ' / ' + metrics.output;
-  const costLabel = !metrics ? '—'
-    : metrics.cost != null ? '$' + metrics.cost.toFixed(5)
-    : metrics.input != null ? 'Rate unavailable'
-    : ['called', 'failed', 'quota', 'rate-limited'].includes(metrics.modelStatus) ? 'Usage unavailable' : 'No generation charge';
-  const score = trace?.evidence?.score;
-  const status = trace?.summary || 'Waiting for a request';
-  const toggleTrace = () => { setOpened(!opened); setNavOpen(false); };
-  const topics = [
-    { ...examples[0], title: 'Pet coverage' },
-    { ...examples[1], title: 'Billing' },
-    { ...examples[2], title: 'Claims' },
-    { ...examples[3], title: 'Support cases', question: 'How does priority support work on my plan?' },
-  ];
-  function openTopic(question) {
-    setSettings(false);
-    setNavOpen(false);
-    setDraft(question);
-    requestAnimationFrame(() => document.querySelector('.composer input')?.focus());
-  }
-  if (!ready) return <main className="loading-workspace"><Activity size={19} /> {sync}</main>;
+    def test_provider_usage_fixture_renders_tokens_and_cost(self):
+        events = [
+            ('evidence', {'outcome': 'Grounded', 'provider': 'gpt-4o-mini', 'engine': 'Qdrant'}),
+            ('delta', {'text': 'Open Billing & payments.'}),
+            ('metrics', {'first': 120, 'total': 250, 'input': 200, 'output': 20,
+                         'cost': 0.000042, 'modelStatus': 'called'}),
+        ]
+        stream = ''.join(f'event: {event}\ndata: {json.dumps(data)}\n\n' for event, data in events)
+        self.page.route('**/api/chat', lambda route: route.fulfill(
+            status=200, content_type='text/event-stream', body=stream,
+        ))
+        self.page.goto(self.base + '/support')
+        self.send(self.page, 'Where can I download my billing invoices?')
+        expect(self.wait_for_reply(self.page)).to_contain_text('Open Billing')
+        expect(self.page.locator('.metrics')).to_contain_text('200 / 20')
+        expect(self.page.locator('.metrics')).to_contain_text('$0.00004')
+        expect(self.page.locator('.evidence')).to_contain_text('gpt-4o-mini')
 
-  return (
-    <main className="shell">
-      <header className="topbar">
-        {!embedded && <a className="back-to-site" href="/">Back to PolicyTrellis</a>}
-        <div className="brand"><button className="plain mobile-menu" aria-label="Open navigation" onClick={() => setNavOpen(!navOpen)}><Menu size={19} /></button><span className="brand-mark"><AudioLines size={23} /></span><strong>PolicyTrellis</strong><span className="brand-divider"></span><span className="workspace-label">Support workspace</span></div>
-        <button className="trace-toggle" aria-expanded={opened} onClick={toggleTrace}><Activity size={16} /> Observability <span className="status-dot"></span></button>
-      </header>
+    def test_low_confidence_and_expired_case(self):
+        self.page.goto(self.base + '/support')
+        self.send(self.page, 'How far is the moon?')
+        reply = self.wait_for_reply(self.page)
+        expect(reply.locator('.outcome')).to_have_text('Contact support')
+        expect(reply).to_contain_text(re.compile(r'simulated support handoff was recorded as ES-[A-F0-9]{16}'))
+        expect(reply.get_by_role('link', name='Contact PolicyTrellis')).to_be_visible()
+        expect(self.page.locator('.evidence')).to_contain_text('Below grounding threshold')
+        self.page.get_by_label('Workflow test profile').select_option('pro-expired')
+        self.send(self.page, 'Open a support case for an account login issue.')
+        expect(self.wait_for_reply(self.page)).to_contain_text('This contract is expired')
+        expect(self.page.locator('.steps li.done')).to_contain_text(
+            ['Verify identity', 'Check plan tier', 'Check contract', 'Search policy index', 'Record support handoff'],
+        )
 
-      <div className="workspace">
-        {navOpen && <button className="mobile-scrim" aria-label="Close navigation overlay" onClick={() => setNavOpen(false)} />}
-        <Sidebar workspace={workspace} open={navOpen} settings={() => { setSettings(true); setNavOpen(false); }}
-          newConversation={() => reset()} selectChat={(chat) => { switchChat(chat); setNavOpen(false); }} selectPin={selectPin}
-          toggleTrace={toggleTrace} traceOpen={opened} status={status} onTopic={openTopic} close={() => setNavOpen(false)} />
-        <section className="conversation" aria-label="Support conversation">
-          <div className="conversation-bar">
-            <div><h1>SmartSupport AI</h1><p>Insurance guidance, member support, and claims.</p></div>
-          </div>
+    def test_portal_account_lifecycle(self):
+        self.page.goto(self.base + '/#register')
+        form = self.page.locator('.auth-form')
+        form.get_by_label('Display name').fill('QA Member')
+        email = f'qa-{uuid4().hex}@example.com'
+        form.get_by_label('Email address').fill(email)
+        form.get_by_label('Create a password').fill('Practice password 301!')
+        form.get_by_label('Confirm password').fill('Practice password 301!')
+        form.get_by_role('button', name='Create account').click()
+        expect(self.page.get_by_role('button', name='Sign out')).to_be_visible()
+        self.page.goto(self.base + '/#policies')
+        expect(self.page.get_by_text('You don’t have any policies yet.')).to_be_visible()
+        self.page.goto(self.base + '/#details')
+        phone = self.page.locator('input[name="phone"]')
+        phone.fill('3145550123')
+        self.page.get_by_role('button', name='Save details').click()
+        expect(self.page.get_by_text('Contact & insurance details saved.')).to_be_visible()
+        self.page.reload()
+        expect(phone).to_have_value(re.compile(r'314\D*555\D*0123'))
+        self.page.goto(self.base + '/#guide/auto/estimates')
+        self.page.get_by_role('button', name='Save estimate to my account').click()
+        expect(self.page).to_have_url(re.compile(r'/#policies$'))
+        self.page.goto(self.base + '/#claims/new')
+        self.page.locator('input[name="incident"]').fill('2025-01-02')
+        self.page.get_by_label('Incident type').select_option('Vehicle damage')
+        self.page.get_by_label('What happened?').fill('Fictional parked vehicle damage for QA.')
+        self.page.get_by_role('button', name='Save claim record').click()
+        expect(self.page).to_have_url(re.compile(r'/#claims/CLM-[A-Z0-9]+$'))
+        reference = self.page.url.rsplit('/', 1)[1]
+        self.page.get_by_role('searchbox', name='Claim reference').fill(reference.lower().replace('-', ' '))
+        self.page.get_by_role('button', name='Track claim', exact=True).click()
+        result = self.page.locator('#claim-search-result')
+        expect(result).to_contain_text(reference + ' is ')
+        self.page.get_by_role('searchbox', name='Claim reference').fill('CLM-ZZZZZZZZ')
+        self.page.get_by_role('button', name='Track claim', exact=True).click()
+        expect(result).to_contain_text('No matching claim')
+        self.page.get_by_role('button', name='Sign out').click()
+        expect(self.page.get_by_role('button', name='Sign out')).to_have_count(0)
+        self.page.goto(self.base + '/#policies')
+        expect(self.page.locator('.auth-form').get_by_label('Email address')).to_be_visible()
 
-          <div className="session-bar">
-            <div className="tabs" role="group" aria-label="Conversation mode">
-              <button aria-pressed={mode === 'chat'} onClick={selectChat}><MessageCircle size={15} /> Chat</button>
-              <button aria-pressed={mode === 'voice'} onClick={selectVoice}><Mic size={15} /> Live voice</button>
-            </div>
-            <label className="voice-language"><span>Voice language</span><select value={voiceLanguage} disabled={voice.enabled} onChange={event => setVoiceLanguage(event.target.value)}>
-              <option value="en-US">English</option><option value="te-IN">తెలుగు</option>
-            </select></label>
-            <label className="fixture"><ShieldCheck size={15} /><span className="sr-only">Workflow test profile</span><select value={memory.account} onChange={(e) => reset(e.target.value)}>
-              <option value="pro-active">Workflow: Premium · Active</option><option value="starter-active">Workflow: Basic · Active</option><option value="pro-expired">Workflow: Premium · Expired</option><option value="unverified">Workflow: Unverified</option>
-            </select><ChevronDown size={13} /></label>
-          </div>
+    def test_guest_can_create_account_then_sign_back_in(self):
+        self.page.goto(self.base + '/#signin')
+        self.page.get_by_role('button', name='Continue as guest').click()
+        header = self.page.locator('#identity')
+        expect(header.get_by_role('link', name='Create account', exact=True)).to_be_visible()
+        expect(header.get_by_role('button', name='Sign out')).to_have_count(0)
+        self.page.get_by_role('link', name='View your policy').click()
+        header.get_by_role('link', name='Create account', exact=True).click()
+        form = self.page.locator('.auth-form')
+        email = f'qa-{uuid4().hex}@example.test'
+        password = 'Practice password 301!'
+        form.get_by_label('Display name').fill('Returning QA Member')
+        form.get_by_label('Email address').fill(email)
+        form.get_by_label('Create a password').fill(password)
+        form.get_by_label('Confirm password').fill('Different password 301!')
+        form.get_by_role('button', name='Create account').click()
+        expect(form.get_by_role('alert')).to_have_text('Passwords do not match.')
+        form.get_by_label('Confirm password').fill(password)
+        form.get_by_role('button', name='Create account').click()
+        expect(self.page).to_have_url(re.compile(r'/#policies$'))
+        expect(header.get_by_text('Your profile')).to_be_visible()
+        expect(self.page.get_by_text('You don’t have any policies yet.')).to_be_visible()
+        header.get_by_role('button', name='Sign out').click()
+        header.get_by_role('link', name='Sign in', exact=True).click()
+        form.get_by_label('Email address').fill(email)
+        form.get_by_label('Password').fill('Incorrect password 999!')
+        form.get_by_role('button', name='Sign in', exact=True).click()
+        expect(form.get_by_role('alert')).to_have_text('Email or password is incorrect.')
+        expect(header.get_by_role('link', name='Create account', exact=True)).to_be_visible()
+        form.get_by_label('Password').fill(password)
+        form.get_by_role('button', name='Sign in', exact=True).click()
+        expect(self.page.get_by_role('heading', name='Member center')).to_be_visible()
+        self.page.reload()
+        expect(header.get_by_role('button', name='Sign out')).to_be_visible()
 
-          {mode === 'voice' && voice.blockedByPolicy && <div className="voice-panel">
-            <div className="voice-icon"><Mic size={19} /></div>
-            {embedded ? <VoicePreviewHelp language={voiceLanguage} />
-              : <p className="voice-state">Microphone access is blocked for this page. You can keep chatting by text.</p>}
-          </div>}
-          {mode === 'voice' && !voice.blockedByPolicy && <div className="voice-panel">
-            <div className="voice-icon"><Mic size={19} /></div>
-            <div className="voice-state">
-              <strong role="status">{voice.speaking ? 'Reply playing · Microphone off'
-                : voice.phase === 'listening' ? 'Listening for one question'
-                : voice.phase === 'starting' ? 'Starting microphone'
-                : voice.phase === 'transcribing' ? 'Finishing transcript · Microphone off' : 'Microphone off'}</strong>
-              <span>{voice.issue || (voice.caption ? 'Transcript' : 'Select Ask by voice to start. You can also type below.')}</span>
-              {voice.caption && <span className="voice-caption" aria-label="Voice transcript">{voice.caption}</span>}
-            </div>
-            <div className={'waveform' + (voice.speaking ? ' speaking' : '')} ref={voice.level} aria-hidden="true">{Array.from({ length: 13 }, (_, i) => <i key={i} style={{ '--delay': (i % 5) * 75 + 'ms' }} />)}</div>
+    def test_static_host_response_has_actionable_account_error(self):
+        self.page.route('**/api/auth/login', lambda route: route.fulfill(
+            status=200, content_type='text/html', body='<html><body>Portal</body></html>',
+        ))
+        self.page.goto(self.base + '/#signin')
+        form = self.page.locator('.auth-form')
+        form.get_by_label('Email address').fill('someone@example.test')
+        form.get_by_label('Password').fill('Practice password 301!')
+        form.get_by_role('button', name='Sign in', exact=True).click()
+        expect(form.get_by_role('alert')).to_contain_text('Open the deployed PolicyTrellis website')
+        expect(self.page.locator('#identity').get_by_role('link', name='Create account')).to_be_visible()
 
-            {voice.phase === 'listening' && <button className="plain" onClick={voice.finishQuestion}>Finish question</button>}
-            {voice.enabled ? <button className="plain square-control" aria-label="Cancel voice capture" title="Cancel voice capture" onClick={voice.stop}><X size={16} /></button>
-              : <button className="plain" onClick={selectVoice}>{busy || voice.speaking ? 'Interrupt and ask' : voice.caption ? 'Ask next question' : 'Ask by voice'}</button>}
-          </div>}
+    def check_embedded_sign_in_guidance(self, prompt):
+        self.page.goto(self.base + '/')
+        self.page.locator('#support-launch').click()
+        frame = self.page.frame_locator('iframe[title="SmartSupport conversation"]')
+        self.send(frame, prompt)
+        answer = self.wait_for_reply(frame)
+        links = answer.get_by_role('link')
+        actual_links = [(link.inner_text(), link.get_attribute('href')) for link in links.all()]
+        self.assertIn(('Open sign-in help', '/#guidance/recovery'), actual_links)
+        answer.get_by_role('link', name='Open sign-in help').click()
+        expect(self.page).to_have_url(re.compile(r'/#guidance/recovery$'))
+        expect(self.page.locator('#support-dialog')).to_be_hidden()
 
-          <div className="transcript" ref={transcript}>
-            {memory.messages.length === 0 ? <div className="welcome">
-              <span className="hero-mark"><AudioLines size={32} strokeWidth={1.7} /></span>
-              <h2>How can I help?</h2>
-              <p>Ask a question or try a support workflow below.</p>
-              <div className="examples">
-                {examples.map(({ icon: Icon, title, label, question }) => <button key={title} onClick={() => send(question)}><Icon size={18} /><strong>{title}</strong><span>{label}</span></button>)}
-              </div>
-            </div> : <div className="messages">
-              {memory.messages.map((item) => <div className={'message ' + item.role} key={item.id} id={item.id}>
-                <div className="message-meta">{item.role === 'agent' && <span className="mini-mark"><AudioLines size={13} /></span>}{item.role === 'agent' ? 'SmartSupport' : 'You'}{item.mode === 'voice' && <Mic size={12} />}</div>
-                {edit?.id === item.id ? <form className="message-edit" onSubmit={(e) => { e.preventDefault(); submitEdit(); }}><textarea aria-label="Edited message" value={edit.text} onChange={(e) => setEdit({ ...edit, text: e.target.value })} maxLength={700} autoFocus /><div><button type="button" className="plain" onClick={() => setEdit(null)}>Cancel</button><button className="plain" disabled={!edit.text.trim()}>Send as new chat</button></div></form> : <div className="message-text">{item.text || <span className="working"><Activity size={14} /> {currentStep?.name || 'Preparing response'}…</span>}</div>}
-                {item.text && edit?.id !== item.id && (item.role === 'user' || !busy || !item.id.startsWith(active.current?.id ?? 'no-current-turn')) && <div className="message-actions">
-                  <button onClick={() => copyMessage(item)} aria-label="Copy message" title="Copy message"><Copy size={14} /></button>
-                  {item.role === 'user' ? <button onClick={() => setEdit({ id: item.id, text: item.text })} aria-label="Edit message" title="Edit message"><Pencil size={14} /></button>
-                    : <button onClick={() => saveAnswer(item)} aria-label="Save answer" aria-pressed={workspace.pins.some((pin) => pin.message === item.id)} title="Save answer"><Bookmark size={14} /></button>}
-                </div>}
-                {item.link && <p><a href={item.link.href} onClick={event => {
-                  if (window.parent === window) return;
-                  event.preventDefault();
-                  window.parent.postMessage({type:'eversure:member-link',href:item.link.href},location.origin);
-                }}>{item.link.label}</a></p>}
-                {item.source && <details className="citation"><summary><BookOpen size={14} /> {item.source.id} · {item.source.title}</summary><p>{item.source.text}</p></details>}
-                {item.status === 'Choose a guide' && item.text && <div className="guide-actions" aria-label="Insurance categories">
-                  {['Health','Auto','Pet','Renters','Homeowners','Life'].map(category => <button type="button" key={category} className="plain" onClick={() => send(category)}>{category}</button>)}
-                </div>}
-                {item.source?.href && <p><a href={item.source.href} onClick={event => {
-                  if (window.parent === window) return;
-                  event.preventDefault();
-                  window.parent.postMessage({type:'eversure:member-link',href:item.source.href},location.origin);
-                }}>{item.source.label ?? (item.source.href.includes('/estimates') ? 'Open calculator' : item.source.href === '/#claims' ? 'Open claim tracker' : 'Open guide')}</a></p>}
-                {item.status && item.status !== 'Grounded' && <span className="outcome">{item.status}</span>}
-              </div>)}
-            </div>}
-          </div>
+    def test_embedded_chat_explicit_sign_in_guidance(self):
+        self.check_embedded_sign_in_guidance('I forgot my password. How can I sign in?')
 
-          <div className="composer-area">
-            <form className="composer" onSubmit={(e) => { e.preventDefault(); send(draft); }}>
-              <input aria-label="Message" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Ask a support question…" maxLength={700} />
-              <button type="button" className="composer-voice" aria-label={voice.enabled ? 'Cancel microphone' : 'Start microphone'} onClick={voice.enabled ? voice.stop : selectVoice}><Mic size={19} /></button>
-              {busy || voice.speaking ? <button type="button" className="send" aria-label="Stop response" title="Stop response" onClick={() => { voice.silence(); interrupt(); }}><Square size={15} /></button>
-                : <button className="send" aria-label="Send message" disabled={!draft.trim()}><ArrowUp size={19} /></button>}
-            </form>
-            <span className="sr-only" role="status">{feedback}</span><p className="footer-note"><ShieldCheck size={13} /> Keep identity, medical, and payment documents out of chat</p>
-          </div>
-        </section>
+    def test_embedded_chat_account_login_help_regression(self):
+        self.check_embedded_sign_in_guidance('Account login help')
 
-        {opened && <aside className="observability" aria-label="Observability">
-          <header className="obs-head"><span className="obs-icon"><Activity size={18} /></span><div><h2>Observability</h2><p>Latest turn</p></div><button className="close" aria-label="Close observability" onClick={() => setOpened(false)}><X size={18} /></button></header>
-          <div className="obs-body">
-            <div className="trace-state"><span className={'state-light ' + (busy ? 'running' : '')}></span>{trace?.summary || 'Waiting for a request'}</div>
-            <section className="obs-section">
-              <h3><Zap size={14} /> Tool execution</h3>
-              <ol className="steps">{steps.map((step) => {
-                const fallback = step.id === 'compose' && trace?.evidence?.outcome === 'Policy fallback';
-                const status = fallback ? 'fallback' : step.status || 'pending';
-                const Icon = { done: Check, failed: CircleAlert, fallback: CircleAlert, running: Activity }[status] || Circle;
-                return <li key={step.id} className={status}>
-                  <span className="step-icon" aria-hidden="true"><Icon size={status === 'pending' ? 8 : 12} /></span>
-                  <div>
-                    <strong>{step.name}</strong>
-                    {fallback && <small className="step-fallback">Policy fallback used</small>}
-                    {status === 'failed' && <small>Step failed</small>}
-                    {step.detail && <small>{step.detail}</small>}
-                  </div>
-                  <span className="step-time">{step.ms === undefined ? '—' : step.ms + ' ms'}</span>
-                </li>;
-              })}</ol>
-            </section>
-            <section className="obs-section">
-              <h3><Clock3 size={14} /> Performance</h3>
-              <dl className="metrics">
-                <div><dt>First response</dt><dd>{trace?.metrics?.first == null ? '—' : trace.metrics.first + ' ms'}</dd></div>
-                <div><dt>Total latency</dt><dd>{trace?.metrics?.total == null ? '—' : trace.metrics.total + ' ms'}</dd></div>
-                <div><dt>Tokens in / out</dt><dd>{tokenLabel}</dd></div>
-                <div><dt>Estimated cost</dt><dd>{costLabel}</dd></div>
-              </dl>
-            </section>
-            <section className="obs-section">
-              <h3><Terminal size={14} /> Prompt and grounding</h3>
-              <div className="evidence">
-                <div><span>Generation</span><strong>{trace?.evidence?.provider || '—'}</strong></div>
-                <div><span>Retrieval score</span><strong>{score == null ? '—' : score.toFixed(3)}</strong></div>
-                {trace?.evidence?.engine && <div><span>Vector index</span><strong>{trace.evidence.engine}</strong></div>}
-                {trace?.evidence?.source && <div><span>Policy</span><strong>{trace.evidence.source.id}</strong></div>}
-                {trace?.evidence?.fallback && <p>{trace.evidence.fallback}</p>}
-                {trace?.evidence?.guardrail && <p>{trace.evidence.guardrail}</p>}
-                {trace?.evidence?.prompt && <details><summary>View system prompt</summary><p>{trace.evidence.prompt}</p></details>}
-              </div>
-            </section>
-            <section className="obs-section scenarios">
-              <h3><CircleHelp size={14} /> Failure simulation</h3>
-              <label className="scenario-select"><span className="sr-only">Failure simulation</span><select value={scenario} onChange={(e) => setScenario(e.target.value)}>
-                <option value="normal">Normal operation</option><option value="tool">Plan tier tool failure</option><option value="timeout">LLM timeout</option><option value="rate">LLM rate limit</option>
-              </select><ChevronDown size={14} /></label>
-            </section>
-          </div>
-        </aside>}
-      </div>
-      {settings && <SettingsDialog account={account} onClose={() => setSettings(false)} topics={topics} onTopic={openTopic} sync={sync} />}
-    </main>
-  );
-}
+    def test_follow_up_reuses_pet_topic_regression(self):
+        self.page.goto(self.base + '/support')
+        self.send(self.page, 'What does pet insurance cover?')
+        expect(self.wait_for_reply(self.page)).to_contain_text('Pet insurance')
+        self.send(self.page, 'And what documents do I need?')
+        answer = self.wait_for_reply(self.page).locator('.message-text').inner_text()
+        self.assertIn('Pet name, species, breed', answer)
+        self.assertIn('veterinarian contact details', answer)
+        expect(self.page.locator('.message.agent').last.get_by_role(
+            'link', name='Open document checklist',
+        )).to_have_attribute('href', '/#guide/pet/documents')
 
-function SmartSupport() {
-  const account = usePortalAccount();
-  if (account === undefined) return <main className="loading-workspace">Loading SmartSupport…</main>;
-  return <App key={account?.id ?? 'guest'} account={account} />;
-}
+    def test_voice_caption_interrupt_and_context(self):
+        self.page.add_init_script(VOICE_FIXTURE)
+        self.page.goto(self.base + '/support')
+        self.send(self.page, 'What does pet insurance cover?')
+        self.wait_for_reply(self.page)
+        body_requests = []
+        self.page.on('request', lambda req: body_requests.append(req.post_data_json)
+                     if req.url.endswith('/api/chat') else None)
+        self.page.get_by_role('button', name='Live voice').click()
+        expect(self.page.get_by_text('Listening for one question')).to_be_visible()
+        self.page.wait_for_function("document.querySelector('.waveform i').style.height !== ''")
+        self.page.evaluate("qaRecognition.words('And what', false)")
+        expect(self.page.locator('.voice-caption')).to_have_text('And what')
+        self.page.evaluate("qaRecognition.words('And what documents do I need?', true)")
+        expect(self.page.get_by_text('Reply playing · Microphone off')).to_be_visible(timeout=12000)
+        self.assertTrue(self.page.evaluate('qaSpeech.said.at(-1)').strip())
+        self.assertEqual(self.page.evaluate('qaVoiceTrack.readyState'), 'ended')
+        self.assertEqual(len(body_requests), 1)
+        self.assertEqual(body_requests[0]['previous'], 'What does pet insurance cover?')
+        self.page.get_by_role('button', name='Interrupt and ask').click()
+        expect(self.page.get_by_text('Listening for one question')).to_be_visible()
+        self.assertGreater(self.page.evaluate('qaSpeech.cancelled'), 0)
+        self.page.get_by_role('button', name='Chat', exact=True).click()
+        expect(self.page.locator('.message.user')).to_have_count(2)
+        self.page.reload()
+        expect(self.page.locator('.message.user')).to_have_count(2)
 
-createRoot(document.getElementById('root')).render(<SmartSupport />);
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
