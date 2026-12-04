@@ -1,3 +1,6 @@
+నీ fileతో compare చేశాను. కింద ఉన్నది **పూర్తి `src/main.jsx`**. Code block మీద **Copy** నొక్కి, [GitHub editor](https://github.com/DeepikaSneha/PolicyTrellis/edit/main/src/main.jsx)లో click చేసి **⌘A → ⌘V** చేయి. తర్వాత **Commit changes → Render → Deploy latest commit**.
+
+```jsx
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -177,7 +180,7 @@ function App({ account }) {
     active.current = turn;
     setBusy(true);
     setDraft('');
-    setTrace({ steps: {}, evidence: null, metrics: null, summary: 'Running' });
+    setTrace({ steps: {}, evidence: null, metrics: null, summary: 'Running', scenario });
     setMemory((current) => ({
       ...current, previous: message, messages: [...current.messages, { id: id + ':user', role: 'user', text: message, mode: inputMode }, { id, role: 'agent', text: '', mode: inputMode }],
     }));
@@ -220,7 +223,7 @@ function App({ account }) {
               break;
             case 'evidence':
               setTrace((current) => ({ ...current, evidence: data, summary: data.outcome }));
-              updateAnswer({ source: data.source, link: data.link, status: data.outcome });
+              updateAnswer({ source: data.source, link: data.link, status: data.outcome, scenario });
               break;
             case 'delta':
               answer += data.text;
@@ -261,6 +264,8 @@ function App({ account }) {
   const steps = [...flow.map(([id, name]) => trace?.steps[id] || { id, name }), ...Object.values(trace?.steps ?? {}).filter((step) => !flow.some(([id]) => id === step.id))];
   const currentStep = Object.values(trace?.steps ?? {}).find((step) => step.status === 'running');
   const metrics = trace?.metrics;
+  const policyReply = trace?.summary === 'Policy fallback' && trace.scenario === 'normal';
+  const policyReplyComplete = policyReply && Boolean(metrics);
   const modelLabel = {
     called: 'Usage unavailable',
     failed: 'Provider request failed',
@@ -270,13 +275,15 @@ function App({ account }) {
     unconfigured: 'Model key required',
     skipped: 'Policy or workflow only',
   }[metrics?.modelStatus] ?? 'Usage unavailable';
-  const tokenLabel = !metrics ? '—' : metrics.input == null ? modelLabel : metrics.input + ' / ' + metrics.output;
+  const tokenLabel = !metrics ? '—' : metrics.input == null ? (policyReply ? '—' : modelLabel) : metrics.input + ' / ' + metrics.output;
   const costLabel = !metrics ? '—'
     : metrics.cost != null ? '$' + metrics.cost.toFixed(5)
+    : policyReply ? '—'
     : metrics.input != null ? 'Rate unavailable'
     : ['called', 'failed', 'quota', 'rate-limited'].includes(metrics.modelStatus) ? 'Usage unavailable' : 'No generation charge';
   const score = trace?.evidence?.score;
-  const status = trace?.summary || 'Waiting for a request';
+  const status = policyReply ? (policyReplyComplete ? 'Answered from approved policy' : 'Running')
+    : trace?.summary || 'Waiting for a request';
   const toggleTrace = () => { setOpened(!opened); setNavOpen(false); };
   const topics = [
     { ...examples[0], title: 'Pet coverage' },
@@ -376,7 +383,9 @@ function App({ account }) {
                   event.preventDefault();
                   window.parent.postMessage({type:'eversure:member-link',href:item.source.href},location.origin);
                 }}>{item.source.label ?? (item.source.href.includes('/estimates') ? 'Open calculator' : item.source.href === '/#claims' ? 'Open claim tracker' : 'Open guide')}</a></p>}
-                {item.status && item.status !== 'Grounded' && <span className="outcome">{item.status}</span>}
+                {item.status && item.status !== 'Grounded' &&
+                  (item.status !== 'Policy fallback' || (item.scenario && item.scenario !== 'normal')) &&
+                  <span className="outcome">{item.status}</span>}
               </div>)}
             </div>}
           </div>
@@ -395,20 +404,24 @@ function App({ account }) {
         {opened && <aside className="observability" aria-label="Observability">
           <header className="obs-head"><span className="obs-icon"><Activity size={18} /></span><div><h2>Observability</h2><p>Latest turn</p></div><button className="close" aria-label="Close observability" onClick={() => setOpened(false)}><X size={18} /></button></header>
           <div className="obs-body">
-            <div className="trace-state"><span className={'state-light ' + (busy ? 'running' : '')}></span>{trace?.summary || 'Waiting for a request'}</div>
+            <div className="trace-state"><span className={'state-light ' + (busy ? 'running' : '')}></span>{status}</div>
             <section className="obs-section">
               <h3><Zap size={14} /> Tool execution</h3>
               <ol className="steps">{steps.map((step) => {
-                const fallback = step.id === 'compose' && trace?.evidence?.outcome === 'Policy fallback';
-                const status = fallback ? 'fallback' : step.status || 'pending';
+                const composition = step.id === 'compose';
+                const recovered = composition && policyReplyComplete;
+                const finishingReply = composition && !metrics && trace?.scenario === 'normal' &&
+                  (policyReply || (step.status === 'failed' && trace.summary === 'Running'));
+                const fallback = composition && !policyReply && trace?.summary === 'Policy fallback';
+                const status = recovered ? 'done' : finishingReply ? 'running' : fallback ? 'fallback' : step.status || 'pending';
                 const Icon = { done: Check, failed: CircleAlert, fallback: CircleAlert, running: Activity }[status] || Circle;
                 return <li key={step.id} className={status}>
                   <span className="step-icon" aria-hidden="true"><Icon size={status === 'pending' ? 8 : 12} /></span>
                   <div>
-                    <strong>{step.name}</strong>
+                    <strong>{recovered ? 'Reply from approved policy' : step.name}</strong>
                     {fallback && <small className="step-fallback">Policy fallback used</small>}
                     {status === 'failed' && <small>Step failed</small>}
-                    {step.detail && <small>{step.detail}</small>}
+                    {step.detail && !recovered && !finishingReply && <small>{step.detail}</small>}
                   </div>
                   <span className="step-time">{step.ms === undefined ? '—' : step.ms + ' ms'}</span>
                 </li>;
@@ -426,11 +439,13 @@ function App({ account }) {
             <section className="obs-section">
               <h3><Terminal size={14} /> Prompt and grounding</h3>
               <div className="evidence">
-                <div><span>Generation</span><strong>{trace?.evidence?.provider || '—'}</strong></div>
+                <div><span>Generation</span><strong>{policyReply ? 'Approved policy' : trace?.evidence?.provider || '—'}</strong></div>
                 <div><span>Retrieval score</span><strong>{score == null ? '—' : score.toFixed(3)}</strong></div>
                 {trace?.evidence?.engine && <div><span>Vector index</span><strong>{trace.evidence.engine}</strong></div>}
                 {trace?.evidence?.source && <div><span>Policy</span><strong>{trace.evidence.source.id}</strong></div>}
-                {trace?.evidence?.fallback && <p>{trace.evidence.fallback}</p>}
+                {trace?.evidence?.fallback && (policyReply
+                  ? <details><summary>Provider diagnostics</summary><p>{trace.evidence.fallback}</p></details>
+                  : <p>{trace.evidence.fallback}</p>)}
                 {trace?.evidence?.guardrail && <p>{trace.evidence.guardrail}</p>}
                 {trace?.evidence?.prompt && <details><summary>View system prompt</summary><p>{trace.evidence.prompt}</p></details>}
               </div>
@@ -456,3 +471,4 @@ function SmartSupport() {
 }
 
 createRoot(document.getElementById('root')).render(<SmartSupport />);
+```
