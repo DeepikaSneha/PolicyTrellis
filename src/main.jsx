@@ -1,6 +1,3 @@
-నీ fileతో compare చేశాను. కింద ఉన్నది **పూర్తి `src/main.jsx`**. Code block మీద **Copy** నొక్కి, [GitHub editor](https://github.com/DeepikaSneha/PolicyTrellis/edit/main/src/main.jsx)లో click చేసి **⌘A → ⌘V** చేయి. తర్వాత **Commit changes → Render → Deploy latest commit**.
-
-```jsx
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -471,4 +468,3 @@ function SmartSupport() {
 }
 
 createRoot(document.getElementById('root')).render(<SmartSupport />);
-```
